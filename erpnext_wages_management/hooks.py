@@ -10,3 +10,7 @@ app_license = "Proprietary"
 code_only_modules = {
     "Brimrix Wages Management": ["Manufacturing"]
 }
+
+after_install = "erpnext_wages_management.customization.custom_fields.create_wage_custom_fields"
+
+after_migrate = "erpnext_wages_management.customization.custom_fields.create_wage_custom_fields"
