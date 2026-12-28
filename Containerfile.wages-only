@@ -1,0 +1,14 @@
+
+FROM frappe/erpnext:v16.61.0
+
+USER frappe
+WORKDIR /home/frappe/frappe-bench
+
+ARG APP_BRANCH=main
+ARG APP_CACHEBUST
+
+RUN echo "Building wages app from branch: ${APP_BRANCH}" \
+    && echo "Build refresh: ${APP_CACHEBUST}" \
+    && bench get-app --skip-assets \
+        --branch "${APP_BRANCH}" \
+        https://github.com/Masabali2/erpnext_wages_management.git
