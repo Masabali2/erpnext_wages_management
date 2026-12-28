@@ -1,76 +1,78 @@
+
 from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 
 
-WAGE_METHOD_OPTIONS = "Per Piece\nPer Hour"
-
-
 WAGE_CUSTOM_FIELDS = {
+    "Workstation Type": [
+        {
+            "fieldname": "labour_components_section",
+            "label": "Labour Wage Defaults",
+            "fieldtype": "Section Break",
+            "insert_after": "workstation_costs",
+        },
+        {
+            "fieldname": "labour_wage_components",
+            "label": "Labour Components",
+            "fieldtype": "Table",
+            "options": "Workstation Wage Component",
+            "insert_after": "labour_components_section",
+        },
+    ],
+         "Workstation Operating Component": [
+        {
+            "fieldname": "cost_type",
+            "label": "Cost Type",
+            "fieldtype": "Select",
+            "options": "Machine\nLabour",
+            "default": "Machine",
+            "reqd": 1,
+            "insert_after": "component_name",
+        },
+    ],
     "Workstation": [
         {
-            "fieldname": "wage_configuration_section",
+            "fieldname": "labour_components_section",
             "label": "Labour Wage Configuration",
             "fieldtype": "Section Break",
             "insert_after": "workstation_costs",
         },
         {
-            "fieldname": "enable_wage_calculation",
-            "label": "Enable Wage Calculation",
-            "fieldtype": "Check",
-            "default": "0",
-            "insert_after": "wage_configuration_section",
-        },
-        {
-            "fieldname": "default_wage_method",
-            "label": "Default Wage Method",
-            "fieldtype": "Select",
-            "options": WAGE_METHOD_OPTIONS,
-            "depends_on": "eval:doc.enable_wage_calculation",
-            "insert_after": "enable_wage_calculation",
-        },
-        {
-            "fieldname": "default_wage_rate",
-            "label": "Default Wage Rate",
-            "fieldtype": "Currency",
-            "depends_on": "eval:doc.enable_wage_calculation",
-            "insert_after": "default_wage_method",
+            "fieldname": "labour_wage_components",
+            "label": "Labour Components",
+            "fieldtype": "Table",
+            "options": "Workstation Wage Component",
+            "insert_after": "labour_components_section",
         },
     ],
 
     "Work Order Operation": [
         {
             "fieldname": "operation_wage_section",
-            "label": "Labour Wage Configuration",
+            "label": "Labour Wage Override",
             "fieldtype": "Section Break",
             "insert_after": "planned_operating_cost",
         },
         {
             "fieldname": "override_workstation_wage_settings",
-            "label": "Override Workstation Wage Settings",
+            "label": "Override Workstation Labour Components",
             "fieldtype": "Check",
             "default": "0",
             "insert_after": "operation_wage_section",
         },
         {
-            "fieldname": "wage_method",
-            "label": "Wage Method",
-            "fieldtype": "Select",
-            "options": WAGE_METHOD_OPTIONS,
+            "fieldname": "operation_labour_components",
+            "label": "Operation Labour Components",
+            "fieldtype": "Table",
+            "options": "Work Order Operation Wage Component",
             "depends_on": "eval:doc.override_workstation_wage_settings",
             "insert_after": "override_workstation_wage_settings",
-        },
-        {
-            "fieldname": "wage_rate",
-            "label": "Wage Rate",
-            "fieldtype": "Currency",
-            "depends_on": "eval:doc.override_workstation_wage_settings",
-            "insert_after": "wage_method",
         },
     ],
 
     "Job Card": [
         {
             "fieldname": "labour_wage_section",
-            "label": "Labour Wage Details",
+            "label": "Labour Wage Snapshot",
             "fieldtype": "Section Break",
             "insert_after": "hour_rate",
         },
@@ -82,26 +84,36 @@ WAGE_CUSTOM_FIELDS = {
             "insert_after": "labour_wage_section",
         },
         {
-            "fieldname": "wage_method",
-            "label": "Wage Method",
-            "fieldtype": "Select",
-            "options": WAGE_METHOD_OPTIONS,
+            "fieldname": "wage_configuration_captured",
+            "label": "Wage Configuration Captured",
+            "fieldtype": "Check",
+            "default": "0",
+            "hidden": 1,
             "read_only": 1,
             "insert_after": "wage_calculation_enabled",
         },
         {
-            "fieldname": "wage_rate",
-            "label": "Wage Rate",
-            "fieldtype": "Currency",
+            "fieldname": "wage_component_snapshot",
+            "label": "Labour Component Snapshot",
+            "fieldtype": "Table",
+            "options": "Job Card Wage Component Snapshot",
             "read_only": 1,
-            "insert_after": "wage_method",
+            "insert_after": "wage_configuration_captured",
+        },
+        
+        {
+            "fieldname": "wage_configuration_source",
+            "label": "Wage Configuration Source",
+            "fieldtype": "Data",
+            "read_only": 1,
+            "insert_after": "wage_component_snapshot",
         },
         {
             "fieldname": "wage_quantity",
             "label": "Wage Quantity",
             "fieldtype": "Float",
             "read_only": 1,
-            "insert_after": "wage_rate",
+            "insert_after": "wage_configuration_source",
         },
         {
             "fieldname": "total_labour_wage",
@@ -111,24 +123,17 @@ WAGE_CUSTOM_FIELDS = {
             "insert_after": "wage_quantity",
         },
         {
-            "fieldname": "wage_configuration_source",
-            "label": "Wage Configuration Source",
-            "fieldtype": "Select",
-            "options": "Workstation\nWork Order Operation",
-            "read_only": 1,
-            "insert_after": "total_labour_wage",
-        },
-        {
             "fieldname": "wage_calculation_details",
             "label": "Wage Calculation Details",
             "fieldtype": "Small Text",
             "read_only": 1,
-            "insert_after": "wage_configuration_source",
+            "insert_after": "total_labour_wage",
         },
+
     ],
 }
 
 
 def create_wage_custom_fields():
-    """Create or update the app's manufacturing wage custom fields."""
+    """Create or update the app's component-based wage custom fields."""
     create_custom_fields(WAGE_CUSTOM_FIELDS, update=True)

@@ -1,0 +1,58 @@
+
+{
+  "doctype": "DocType",
+  "name": "Job Card Wage Component Snapshot",
+  "module": "Brimrix Wages Management",
+  "custom": 0,
+  "istable": 1,
+  "editable_grid": 1,
+  "track_changes": 1,
+  "field_order": [
+    "operating_component",
+    "component_name",
+    "wage_rate",
+    "configuration_source",
+    "source_document"
+  ],
+  "fields": [
+    {
+      "fieldname": "operating_component",
+      "label": "Labour Component",
+      "fieldtype": "Link",
+      "options": "Workstation Operating Component",
+      "reqd": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "component_name",
+      "label": "Component Name Snapshot",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "wage_rate",
+      "label": "Wage Rate Per Piece",
+      "fieldtype": "Currency",
+      "reqd": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "configuration_source",
+      "label": "Configuration Source",
+      "fieldtype": "Select",
+      "options": "Workstation\nWork Order Operation",
+      "reqd": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "source_document",
+      "label": "Source Document",
+      "fieldtype": "Data",
+      "read_only": 1
+    }
+  ],
+  "permissions": [],
+  "sort_field": "modified",
+  "sort_order": "DESC"
+}
