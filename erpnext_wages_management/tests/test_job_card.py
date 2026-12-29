@@ -21,10 +21,11 @@ frappe.throw = lambda message: (_ for _ in ()).throw(
 
 if not hasattr(frappe, "db"):
     frappe.db = SimpleNamespace(get_value=None)
+
 # Mock frappe.utils for standalone testing.
 frappe_utils = types.ModuleType("frappe.utils")
 frappe_utils.flt = lambda value: float(value or 0)
-sys.modules["frappe.utils"] = frappe_utils    
+sys.modules["frappe.utils"] = frappe_utils
 
 
 from erpnext_wages_management.manufacturing.job_card import (
@@ -61,6 +62,7 @@ class FakeDoc:
 def make_snapshot(
     component="Stitching",
     name="Stitching Wages",
+    expense_account="Wages Payable - B",
     rate=35,
     source="Workstation",
     source_document="WS-001",
@@ -68,6 +70,7 @@ def make_snapshot(
     return SimpleNamespace(
         operating_component=component,
         component_name=name,
+        expense_account=expense_account,
         wage_rate=rate,
         configuration_source=source,
         source_document=source_document,
@@ -88,8 +91,16 @@ class TestJobCardWages(unittest.TestCase):
         mock_get_config.return_value = {
             "enabled": True,
             "components": [
-                {"operating_component": "Stitching", "wage_rate": 35},
-                {"operating_component": "Cutting", "wage_rate": 15},
+                {
+                    "operating_component": "Stitching",
+                    "wage_rate": 35,
+                    "expense_account": "Wages Payable - B",
+                },
+                {
+                    "operating_component": "Cutting",
+                    "wage_rate": 15,
+                    "expense_account": "Contract Labour - B",
+                },
             ],
             "source": "Workstation",
             "source_document": "WS-001",
@@ -103,6 +114,7 @@ class TestJobCardWages(unittest.TestCase):
         doc = FakeDoc(
             wage_configuration_captured=0,
             workstation="Cutting Machine",
+            company="Brimrix",
             work_order=None,
             operation=None,
             operation_id=None,
@@ -114,13 +126,40 @@ class TestJobCardWages(unittest.TestCase):
         self.assertEqual(doc.wage_configuration_captured, 1)
         self.assertTrue(doc.wage_calculation_enabled)
         self.assertEqual(len(doc.wage_component_snapshot), 2)
-        self.assertEqual(doc.wage_component_snapshot[0].wage_rate, 35)
-        self.assertEqual(doc.wage_component_snapshot[1].wage_rate, 15)
+
+        self.assertEqual(
+            doc.wage_component_snapshot[0].wage_rate,
+            35,
+        )
+        self.assertEqual(
+            doc.wage_component_snapshot[1].wage_rate,
+            15,
+        )
+
         self.assertEqual(
             doc.wage_component_snapshot[0].component_name,
             "Stitching Wages",
         )
-        self.assertEqual(doc.wage_configuration_source, "Workstation")
+
+        self.assertEqual(
+            doc.wage_component_snapshot[0].expense_account,
+            "Wages Payable - B",
+        )
+        self.assertEqual(
+            doc.wage_component_snapshot[1].expense_account,
+            "Contract Labour - B",
+        )
+
+        self.assertEqual(
+            doc.wage_configuration_source,
+            "Workstation",
+        )
+
+        mock_get_config.assert_called_once_with(
+            workstation="Cutting Machine",
+            work_order_operation=None,
+            company="Brimrix",
+        )
 
     @patch(
         "erpnext_wages_management.manufacturing.job_card.get_wage_configuration"
@@ -129,6 +168,7 @@ class TestJobCardWages(unittest.TestCase):
         doc = FakeDoc(
             wage_configuration_captured=0,
             workstation="Cutting Machine",
+            company="Brimrix",
             work_order="WO-001",
             operation="Cutting",
             operation_id=None,
@@ -154,6 +194,7 @@ class TestJobCardWages(unittest.TestCase):
         doc = FakeDoc(
             wage_configuration_captured=0,
             workstation=None,
+            company="Brimrix",
             work_order=None,
             operation=None,
             operation_id=None,
@@ -165,6 +206,12 @@ class TestJobCardWages(unittest.TestCase):
         self.assertEqual(doc.wage_configuration_captured, 1)
         self.assertFalse(doc.wage_calculation_enabled)
         self.assertEqual(doc.wage_component_snapshot, [])
+
+        mock_get_config.assert_called_once_with(
+            workstation=None,
+            work_order_operation=None,
+            company="Brimrix",
+        )
 
     @patch(
         "erpnext_wages_management.manufacturing.job_card.frappe.db.get_value"
@@ -253,6 +300,35 @@ class TestJobCardWages(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_existing_snapshot(current, previous)
 
+    def test_snapshot_expense_account_modification_is_rejected(self):
+        previous = FakeDoc(
+            wage_configuration_captured=1,
+            wage_calculation_enabled=True,
+            wage_configuration_source="Workstation",
+            wage_component_snapshot=[
+                make_snapshot(
+                    expense_account="Wages Payable - B"
+                )
+            ],
+        )
+
+        current = FakeDoc(
+            wage_configuration_captured=1,
+            wage_calculation_enabled=True,
+            wage_configuration_source="Workstation",
+            wage_component_snapshot=[
+                make_snapshot(
+                    expense_account="Contract Labour - B"
+                )
+            ],
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "snapshot cannot be modified",
+        ):
+            validate_existing_snapshot(current, previous)
+
     def test_snapshot_source_modification_is_rejected(self):
         previous = FakeDoc(
             wage_configuration_captured=1,
@@ -328,6 +404,7 @@ class TestJobCardWages(unittest.TestCase):
                 make_snapshot(
                     component="Cutting",
                     name="Cutting Wages",
+                    expense_account="Contract Labour - B",
                     rate=15,
                 ),
             ],

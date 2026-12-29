@@ -10,6 +10,7 @@
   "field_order": [
     "operating_component",
     "component_name",
+    "expense_account",
     "wage_rate",
     "configuration_source",
     "source_document"
@@ -27,6 +28,14 @@
       "fieldname": "component_name",
       "label": "Component Name Snapshot",
       "fieldtype": "Data",
+      "reqd": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "expense_account",
+      "label": "Expense Account Snapshot",
+      "fieldtype": "Link",
+      "options": "Account",
       "reqd": 1,
       "in_list_view": 1
     },

@@ -48,7 +48,13 @@ def validate_wage_configuration(doc, method=None):
                 )
             )
 
+def calculate_net_wages_cost(doc, method=None):
+    """Calculate total labour wage cost per piece."""
 
+    doc.net_wages_cost = sum(
+        flt(row.wage_rate)
+        for row in doc.get("labour_wage_components") or []
+    )
 def copy_labour_defaults_from_workstation_type(doc, method=None):
     """Copy labour defaults when a Workstation Type is first selected or changed."""
 

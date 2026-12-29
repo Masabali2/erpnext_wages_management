@@ -18,6 +18,7 @@ def get_snapshot_data(doc):
         {
             "operating_component": row.operating_component,
             "component_name": row.component_name,
+            "expense_account": row.expense_account,
             "wage_rate": row.wage_rate,
             "configuration_source": row.configuration_source,
             "source_document": row.source_document,
@@ -70,6 +71,7 @@ def capture_wage_configuration(doc, method=None):
     configuration = get_wage_configuration(
         workstation=doc.workstation,
         work_order_operation=doc.operation_id,
+        company=doc.company,
     )
 
     for component in configuration["components"]:
@@ -84,6 +86,7 @@ def capture_wage_configuration(doc, method=None):
             {
                 "operating_component": component["operating_component"],
                 "component_name": component_name or component["operating_component"],
+                "expense_account": component["expense_account"],
                 "wage_rate": component["wage_rate"],
                 "configuration_source": configuration["source"],
                 "source_document": configuration["source_document"],
@@ -132,3 +135,25 @@ def calculate_wage_before_submit(doc, method=None):
     """Recalculate wages before Job Card submission."""
 
     update_job_card_labour_wage(doc)
+
+
+def refresh_corrective_work_order_wages(doc, method=None):
+    """Refresh Work Order wages when ERPNext skips corrective Job Card updates."""
+
+    if not doc.work_order or not doc.is_corrective_job_card:
+        return
+
+    include_corrective_cost = frappe.db.get_single_value(
+        "Manufacturing Settings",
+        "add_corrective_operation_cost_in_finished_good_valuation",
+    )
+
+    # ERPNext already saves the Work Order when this setting is enabled.
+    if include_corrective_cost:
+        return
+
+    work_order = frappe.get_doc("Work Order", doc.work_order)
+
+    # Allow saving an already submitted Work Order.
+    work_order.flags.ignore_validate_update_after_submit = True
+    work_order.save()

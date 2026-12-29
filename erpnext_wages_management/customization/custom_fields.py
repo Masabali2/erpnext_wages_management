@@ -37,6 +37,13 @@ WAGE_CUSTOM_FIELDS = {
             "insert_after": "workstation_costs",
         },
         {
+    "fieldname": "net_wages_cost",
+    "label": "Net Wages Cost",
+    "fieldtype": "Currency",
+    "read_only": 1,
+    "insert_after": "hour_rate",
+},
+        {
             "fieldname": "labour_wage_components",
             "label": "Labour Components",
             "fieldtype": "Table",
@@ -68,6 +75,39 @@ WAGE_CUSTOM_FIELDS = {
             "insert_after": "override_workstation_wage_settings",
         },
     ],
+        "Landed Cost Taxes and Charges": [
+        {
+            "fieldname": "has_labour_wage_cost",
+            "label": "Has Labour Wage Cost",
+            "fieldtype": "Check",
+            "default": "0",
+            "hidden": 1,
+            "read_only": 1,
+            "insert_after": "has_operating_cost",
+        },
+    ],
+    "Work Order": [
+    {
+        "fieldname": "wage_cost_section",
+        "label": "Labour Wages Cost",
+        "fieldtype": "Section Break",
+        "insert_after": "work_order_configuration",
+    },
+    {
+        "fieldname": "planned_wages_cost",
+        "label": "Planned Wages Cost",
+        "fieldtype": "Currency",
+        "read_only": 1,
+        "insert_after": "wage_cost_section",
+    },
+    {
+        "fieldname": "actual_wages_cost",
+        "label": "Actual Wages Cost",
+        "fieldtype": "Currency",
+        "read_only": 1,
+        "insert_after": "planned_wages_cost",
+    },
+],
 
     "Job Card": [
         {

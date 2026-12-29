@@ -3,8 +3,10 @@ import sys
 import types
 import unittest
 from types import SimpleNamespace
+
 import erpnext_wages_management.manufacturing.workstation as workstation_module
 import erpnext_wages_management.manufacturing.work_order_operation as operation_module
+
 
 # Provide a minimal Frappe mock when running outside a Frappe environment.
 try:
@@ -19,6 +21,7 @@ if not hasattr(frappe, "throw"):
     frappe.throw = lambda message: (_ for _ in ()).throw(
         ValueError(message)
     )
+
 frappe._ = lambda message: message
 frappe.bold = lambda value: value
 
@@ -29,18 +32,26 @@ frappe_utils.flt = lambda value: float(value or 0)
 sys.modules["frappe.utils"] = frappe_utils
 
 
-# Mock frappe.db.get_value.
+# Mock frappe.db.
 class FakeDB:
+
     component_types = {}
 
     @classmethod
     def get_value(cls, doctype, name, fieldname):
         return cls.component_types.get(name)
 
+    @staticmethod
+    def sql(*args, **kwargs):
+        return []
+
+
 # Always use this test file's database mock.
 frappe.db = FakeDB()
 workstation_module.frappe.db = FakeDB()
 operation_module.frappe.db = FakeDB()
+
+
 from erpnext_wages_management.manufacturing.workstation import (
     validate_wage_configuration as validate_workstation,
 )

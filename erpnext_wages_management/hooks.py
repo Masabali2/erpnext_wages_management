@@ -19,15 +19,26 @@ after_migrate = "erpnext_wages_management.customization.custom_fields.create_wag
 doc_events = {
    
     "Workstation": {
-        "before_save": "erpnext_wages_management.manufacturing.workstation.copy_labour_defaults_from_workstation_type",
-        "validate": "erpnext_wages_management.manufacturing.workstation.validate_wage_configuration",
-    },
+    "before_save": "erpnext_wages_management.manufacturing.workstation.copy_labour_defaults_from_workstation_type",
+    "validate": [
+        "erpnext_wages_management.manufacturing.workstation.validate_wage_configuration",
+        "erpnext_wages_management.manufacturing.workstation.calculate_net_wages_cost",
+    ],
+},
     "Work Order Operation": {
         "validate": "erpnext_wages_management.manufacturing.work_order_operation.validate_wage_configuration",
+    },
+        "Work Order": {
+        "validate": "erpnext_wages_management.manufacturing.work_order.calculate_work_order_wages",
     },
     "Job Card": {
         "validate": "erpnext_wages_management.manufacturing.job_card.capture_wage_configuration",
         "before_save": "erpnext_wages_management.manufacturing.job_card.calculate_wage_before_save",
         "before_submit": "erpnext_wages_management.manufacturing.job_card.calculate_wage_before_submit",
+        "on_submit": "erpnext_wages_management.manufacturing.job_card.refresh_corrective_work_order_wages",
+        "on_cancel": "erpnext_wages_management.manufacturing.job_card.refresh_corrective_work_order_wages",
+    },
+        "Stock Entry": {
+        "before_validate": "erpnext_wages_management.manufacturing.stock_entry.add_labour_wage_costs",
     },
 }
