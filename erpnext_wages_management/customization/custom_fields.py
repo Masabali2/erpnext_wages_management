@@ -89,11 +89,17 @@ WAGE_CUSTOM_FIELDS = {
 
     "Work Order": [
     {
+        "fieldname": "wage_cost_section",
+        "label": "Labour Wages Cost",
+        "fieldtype": "Section Break",
+        "insert_after": "lead_time",
+    },
+    {
         "fieldname": "planned_wages_cost",
         "label": "Planned Wages Cost",
         "fieldtype": "Currency",
         "read_only": 1,
-        "insert_after": "total_operating_cost",
+        "insert_after": "wage_cost_section",
     },
     {
         "fieldname": "actual_wages_cost",
