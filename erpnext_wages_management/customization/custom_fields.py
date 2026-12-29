@@ -86,12 +86,13 @@ WAGE_CUSTOM_FIELDS = {
             "insert_after": "has_operating_cost",
         },
     ],
+    
     "Work Order": [
     {
         "fieldname": "wage_cost_section",
         "label": "Labour Wages Cost",
         "fieldtype": "Section Break",
-        "insert_after": "work_order_configuration",
+        "insert_after": "total_operating_cost",
     },
     {
         "fieldname": "planned_wages_cost",
