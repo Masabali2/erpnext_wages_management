@@ -318,6 +318,160 @@ class TestWageConfiguration(unittest.TestCase):
 
         mock_get_doc.assert_not_called()
 
+    @patch(
+        "erpnext_wages_management.services.wage_configuration.frappe.get_doc"
+    )
+    def test_captured_bom_configuration_takes_priority(
+        self,
+        mock_get_doc,
+    ):
+        operation = FakeDoc(
+            name="WO-OP-001",
+            workstation="Cutting Machine",
+            override_workstation_wage_settings=0,
+            bom_wage_configuration_captured=1,
+            bom_wage_configuration_enabled=1,
+            bom_operation="BOM-OP-001",
+            bom_labour_wage_components=[
+                FakeDoc(
+                    operating_component="BOM Cutting Labour",
+                    wage_rate=25,
+                ),
+            ],
+        )
+
+        result = get_wage_configuration(
+            workstation="Cutting Machine",
+            work_order_operation=operation,
+        )
+
+        self.assertTrue(result["enabled"])
+        self.assertEqual(result["source"], "BOM Operation")
+        self.assertEqual(result["source_document"], "BOM-OP-001")
+        self.assertEqual(len(result["components"]), 1)
+        self.assertEqual(
+            result["components"][0]["operating_component"],
+            "BOM Cutting Labour",
+        )
+        self.assertEqual(result["components"][0]["wage_rate"], 25)
+
+        mock_get_doc.assert_not_called()
+
+    @patch(
+        "erpnext_wages_management.services.wage_configuration.frappe.get_doc"
+    )
+    def test_disabled_captured_bom_uses_workstation_defaults(
+        self,
+        mock_get_doc,
+    ):
+        operation = FakeDoc(
+            name="WO-OP-001",
+            workstation="Cutting Machine",
+            override_workstation_wage_settings=0,
+            bom_wage_configuration_captured=1,
+            bom_wage_configuration_enabled=0,
+            bom_operation="BOM-OP-001",
+            bom_labour_wage_components=[],
+        )
+
+        workstation = FakeDoc(
+            name="Cutting Machine",
+            labour_wage_components=[
+                FakeDoc(
+                    operating_component="Workstation Cutting Labour",
+                    wage_rate=15,
+                ),
+            ],
+        )
+
+        mock_get_doc.return_value = workstation
+
+        result = get_wage_configuration(
+            workstation="Cutting Machine",
+            work_order_operation=operation,
+        )
+
+        self.assertTrue(result["enabled"])
+        self.assertEqual(result["source"], "Workstation")
+        self.assertEqual(
+            result["components"][0]["operating_component"],
+            "Workstation Cutting Labour",
+        )
+        self.assertEqual(result["components"][0]["wage_rate"], 15)
+
+        mock_get_doc.assert_called_once_with(
+            "Workstation",
+            "Cutting Machine",
+        )
+
+    @patch(
+        "erpnext_wages_management.services.wage_configuration.frappe.get_doc"
+    )
+    def test_enabled_bom_with_empty_snapshot_is_rejected(
+        self,
+        mock_get_doc,
+    ):
+        operation = FakeDoc(
+            name="WO-OP-001",
+            workstation="Cutting Machine",
+            override_workstation_wage_settings=0,
+            bom_wage_configuration_captured=1,
+            bom_wage_configuration_enabled=1,
+            bom_operation="BOM-OP-001",
+            bom_labour_wage_components=[],
+        )
+
+        with self.assertRaises(ValueError):
+            get_wage_configuration(
+                workstation="Cutting Machine",
+                work_order_operation=operation,
+            )
+
+        mock_get_doc.assert_not_called()
+
+    @patch(
+        "erpnext_wages_management.services.wage_configuration.frappe.get_doc"
+    )
+    def test_operation_override_takes_priority_over_bom(
+        self,
+        mock_get_doc,
+    ):
+        operation = FakeDoc(
+            name="WO-OP-001",
+            workstation="Cutting Machine",
+            override_workstation_wage_settings=1,
+            operation_labour_components=[
+                FakeDoc(
+                    operating_component="Operation Override Labour",
+                    wage_rate=40,
+                ),
+            ],
+            bom_wage_configuration_captured=1,
+            bom_wage_configuration_enabled=1,
+            bom_operation="BOM-OP-001",
+            bom_labour_wage_components=[
+                FakeDoc(
+                    operating_component="BOM Cutting Labour",
+                    wage_rate=25,
+                ),
+            ],
+        )
+
+        result = get_wage_configuration(
+            workstation="Cutting Machine",
+            work_order_operation=operation,
+        )
+
+        self.assertTrue(result["enabled"])
+        self.assertEqual(result["source"], "Work Order Operation")
+        self.assertEqual(
+            result["components"][0]["operating_component"],
+            "Operation Override Labour",
+        )
+        self.assertEqual(result["components"][0]["wage_rate"], 40)
+
+        mock_get_doc.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

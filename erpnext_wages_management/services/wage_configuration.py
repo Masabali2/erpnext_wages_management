@@ -56,86 +56,124 @@ def get_component_expense_account(operating_component, company):
     return expense_account
 
 
+def build_wage_components(source_components, company=None):
+    """Build resolved components, including Expense Accounts when a company is supplied."""
+
+    components = []
+
+    for row in source_components or []:
+        component = {
+            "operating_component": row.operating_component,
+            "wage_rate": row.wage_rate,
+        }
+
+        if company:
+            component["expense_account"] = get_component_expense_account(
+                row.operating_component,
+                company,
+            )
+
+        components.append(component)
+
+    return components
+
+def make_configuration(components, source=None, source_document=None):
+    """Return a consistent wage configuration structure."""
+
+    return {
+        "enabled": bool(components),
+        "components": components,
+        "source": source if components else None,
+        "source_document": source_document if components else None,
+    }
+
+
 def get_wage_configuration(
     workstation,
     work_order_operation=None,
     company=None,
 ):
     """
-    Resolve component-based labour wage configuration.
+    Resolve labour configuration in priority order:
 
-    Operation-specific components take priority over Workstation components.
-    An enabled operation override replaces the complete Workstation list.
+    1. Work Order Operation override.
+    2. Captured BOM Operation configuration, when enabled.
+    3. Workstation defaults.
 
-    Each component includes its company-specific Expense Account.
+    A captured disabled BOM configuration deliberately falls back to
+    Workstation defaults. It never reads the live BOM again.
     """
 
-    disabled_configuration = {
-        "enabled": False,
-        "components": [],
-        "source": None,
-        "source_document": None,
-    }
+    operation = None
 
-    if not workstation:
-        return disabled_configuration.copy()
-
-    # Check operation-specific configuration first.
     if work_order_operation:
-        operation = frappe.get_doc(
-            "Work Order Operation",
-            work_order_operation,
-        )
+        if isinstance(work_order_operation, str):
+            operation = frappe.get_doc(
+                "Work Order Operation",
+                work_order_operation,
+            )
+        else:
+            operation = work_order_operation
 
+        # Highest priority: explicit Work Order Operation override.
         if (
             operation.workstation == workstation
             and operation.override_workstation_wage_settings
         ):
-            source_components = (
-                operation.get("operation_labour_components") or []
+            components = build_wage_components(
+                operation.get("operation_labour_components") or [],
+                company,
             )
 
-            components = [
-                {
-                    "operating_component": row.operating_component,
-                    "wage_rate": row.wage_rate,
-                    "expense_account": get_component_expense_account(
-                        row.operating_component,
-                        company,
-                    ),
-                }
-                for row in source_components
-            ]
+            return make_configuration(
+                components,
+                "Work Order Operation",
+                operation.name,
+            )
 
-            return {
-                "enabled": bool(components),
-                "components": components,
-                "source": "Work Order Operation",
-                "source_document": operation.name,
-            }
+        # Second priority: captured BOM Operation configuration.
+        # The captured marker prevents later BOM edits from changing
+        # an existing Work Order's wage configuration.
+        if (
+            getattr(operation, "bom_wage_configuration_captured", 0)
+            and getattr(operation, "bom_wage_configuration_enabled", 0)
+        ):
+            source_components = (
+                operation.get("bom_labour_wage_components") or []
+            )
 
-    # Fall back to Workstation configuration.
+            if not source_components:
+                frappe.throw(
+                    _(
+                        "Work Order Operation {0} has an enabled BOM wage "
+                        "configuration but its captured component list is empty."
+                    ).format(frappe.bold(operation.name))
+                )
+
+            components = build_wage_components(
+                source_components,
+                company,
+            )
+
+            return make_configuration(
+                components,
+                "BOM Operation",
+                operation.bom_operation,
+            )
+
+    # Third priority: Workstation defaults.
+    if not workstation:
+        return make_configuration([])
+
     workstation_doc = frappe.get_doc("Workstation", workstation)
 
-    source_components = (
-        workstation_doc.get("labour_wage_components") or []
+    components = build_wage_components(
+        workstation_doc.get("labour_wage_components") or [],
+        company,
     )
 
-    components = [
-        {
-            "operating_component": row.operating_component,
-            "wage_rate": row.wage_rate,
-            "expense_account": get_component_expense_account(
-                row.operating_component,
-                company,
-            ),
-        }
-        for row in source_components
-    ]
-
-    return {
-        "enabled": bool(components),
-        "components": components,
-        "source": "Workstation" if components else None,
-        "source_document": workstation_doc.name if components else None,
-    }
+    return make_configuration(
+        components,
+        "Workstation",
+        workstation_doc.name,
+    )

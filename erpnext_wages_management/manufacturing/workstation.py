@@ -1,52 +1,20 @@
 
 import frappe
-from frappe import _
 from frappe.utils import flt
+
+from erpnext_wages_management.services.wage_validation import (
+    validate_labour_components,
+)
 
 
 def validate_wage_configuration(doc, method=None):
     """Validate labour wage components configured on a Workstation."""
 
-    components = doc.get("labour_wage_components") or []
-    seen_components = set()
+    validate_labour_components(
+        doc.get("labour_wage_components") or [],
+        require_components=False,
+    )
 
-    for row in components:
-        component = row.operating_component
-
-        if not component:
-            frappe.throw(_("Labour Component is required."))
-
-        # Prevent duplicate labour components.
-        if component in seen_components:
-            frappe.throw(
-                _("Labour Component {0} is added more than once.").format(
-                    frappe.bold(component)
-                )
-            )
-
-        seen_components.add(component)
-
-        # Only Labour operating components are allowed.
-        cost_type = frappe.db.get_value(
-            "Workstation Operating Component",
-            component,
-            "cost_type",
-        )
-
-        if cost_type != "Labour":
-            frappe.throw(
-                _("Operating Component {0} must be classified as Labour.").format(
-                    frappe.bold(component)
-                )
-            )
-
-        # Every labour component must have a positive rate.
-        if flt(row.wage_rate) <= 0:
-            frappe.throw(
-                _("Wage Rate Per Piece must be greater than zero for {0}.").format(
-                    frappe.bold(component)
-                )
-            )
 
 def calculate_net_wages_cost(doc, method=None):
     """Calculate total labour wage cost per piece."""
@@ -55,6 +23,8 @@ def calculate_net_wages_cost(doc, method=None):
         flt(row.wage_rate)
         for row in doc.get("labour_wage_components") or []
     )
+
+
 def copy_labour_defaults_from_workstation_type(doc, method=None):
     """Copy labour defaults when a Workstation Type is first selected or changed."""
 
