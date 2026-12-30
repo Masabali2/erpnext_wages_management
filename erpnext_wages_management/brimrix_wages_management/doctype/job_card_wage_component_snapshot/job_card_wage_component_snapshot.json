@@ -1,4 +1,3 @@
-
 {
   "doctype": "DocType",
   "name": "Job Card Wage Component Snapshot",
@@ -8,6 +7,7 @@
   "editable_grid": 1,
   "track_changes": 1,
   "field_order": [
+    "wage_type",
     "operating_component",
     "component_name",
     "expense_account",
@@ -17,11 +17,22 @@
   ],
   "fields": [
     {
+      "fieldname": "wage_type",
+      "label": "Wage Type",
+      "fieldtype": "Select",
+      "options": "Component\nDirect",
+      "default": "Component",
+      "reqd": 1,
+      "in_list_view": 1
+    },
+    {
       "fieldname": "operating_component",
       "label": "Labour Component",
       "fieldtype": "Link",
       "options": "Workstation Operating Component",
-      "reqd": 1,
+      "reqd": 0,
+      "mandatory_depends_on": "eval:doc.wage_type == 'Component'",
+      "depends_on": "eval:doc.wage_type == 'Component'",
       "in_list_view": 1
     },
     {
@@ -50,7 +61,7 @@
       "fieldname": "configuration_source",
       "label": "Configuration Source",
       "fieldtype": "Select",
-      "options": "Workstation\nWork Order Operation",
+      "options": "Workstation\nWork Order Operation\nBOM Operation",
       "reqd": 1,
       "in_list_view": 1
     },

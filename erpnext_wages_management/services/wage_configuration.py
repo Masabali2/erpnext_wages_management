@@ -1,6 +1,71 @@
-
 import frappe
 from frappe import _
+from frappe.utils import flt
+
+
+def validate_expense_account(expense_account, company, description):
+    """Validate that an account is an Expense ledger for the given company."""
+
+    if not expense_account:
+        frappe.throw(
+            _("{0} is required for company {1}.").format(
+                description,
+                frappe.bold(company or ""),
+            )
+        )
+
+    if not company:
+        frappe.throw(
+            _("Company is required to validate {0}.").format(description)
+        )
+
+    account = frappe.db.get_value(
+        "Account",
+        expense_account,
+        ["company", "is_group", "root_type"],
+        as_dict=True,
+    )
+
+    if (
+        not account
+        or account.company != company
+        or account.is_group
+        or account.root_type != "Expense"
+    ):
+        frappe.throw(
+            _("{0} must be an Expense ledger account belonging to company {1}.").format(
+                frappe.bold(expense_account),
+                frappe.bold(company),
+            )
+        )
+
+    return expense_account
+
+
+def get_company_default_expense_account(company):
+    """Resolve and validate the Company's Default Expense Account."""
+
+    if not company:
+        frappe.throw(_("Company is required to resolve the Default Expense Account."))
+
+    expense_account = frappe.db.get_value(
+        "Company",
+        company,
+        "default_expense_account",
+    )
+
+    if not expense_account:
+        frappe.throw(
+            _("Company {0} has no Default Expense Account configured.").format(
+                frappe.bold(company)
+            )
+        )
+
+    return validate_expense_account(
+        expense_account,
+        company,
+        _("Company Default Expense Account"),
+    )
 
 
 def get_component_expense_account(operating_component, company):
@@ -32,44 +97,58 @@ def get_component_expense_account(operating_component, company):
             )
         )
 
-    account = frappe.db.get_value(
-        "Account",
+    return validate_expense_account(
         expense_account,
-        ["company", "is_group", "root_type"],
-        as_dict=True,
+        company,
+        _("Expense Account for labour component {0}").format(
+            frappe.bold(operating_component)
+        ),
     )
 
-    if (
-        not account
-        or account.company != company
-        or account.is_group
-        or account.root_type != "Expense"
-    ):
+
+def get_direct_wage_expense_account(operating_component, company):
+    """Resolve a direct wage account from a Labour Component or Company default."""
+
+    if not operating_component:
+        return get_company_default_expense_account(company)
+
+    cost_type = frappe.db.get_value(
+        "Workstation Operating Component",
+        operating_component,
+        "cost_type",
+    )
+
+    if cost_type != "Labour":
         frappe.throw(
-            _("Expense Account {0} for labour component {1} must be an Expense ledger account belonging to company {2}.").format(
-                frappe.bold(expense_account),
-                frappe.bold(operating_component),
-                frappe.bold(company),
+            _("Component {0} must be classified as Labour.").format(
+                frappe.bold(operating_component)
             )
         )
 
-    return expense_account
+    return get_component_expense_account(operating_component, company)
 
 
 def build_wage_components(source_components, company=None):
-    """Build resolved components, including Expense Accounts when a company is supplied."""
+    """Build resolved components, including Expense Accounts when supplied."""
 
     components = []
 
     for row in source_components or []:
+        if isinstance(row, dict):
+            operating_component = row.get("operating_component")
+            wage_rate = row.get("wage_rate")
+        else:
+            operating_component = row.operating_component
+            wage_rate = row.wage_rate
+
         component = {
-            "operating_component": row.operating_component,
-            "wage_rate": row.wage_rate,
+            "operating_component": operating_component,
+            "wage_rate": wage_rate,
         }
 
         if company:
             component["expense_account"] = get_component_expense_account(
-                row.operating_component,
+                operating_component,
                 company,
             )
 
@@ -77,14 +156,47 @@ def build_wage_components(source_components, company=None):
 
     return components
 
+
 def make_configuration(components, source=None, source_document=None):
-    """Return a consistent wage configuration structure."""
+    """Return a consistent component-based wage configuration."""
 
     return {
         "enabled": bool(components),
+        "wage_type": "Component",
         "components": components,
         "source": source if components else None,
         "source_document": source_document if components else None,
+    }
+
+
+def make_direct_configuration(
+    rate,
+    expense_account,
+    source,
+    source_document,
+    operating_component=None,
+    component_name=None,
+):
+    """Return a direct per-piece wage configuration."""
+
+    rate = flt(rate)
+
+    if rate <= 0:
+        frappe.throw(_("Direct BOM Wage Rate Per Piece must be greater than zero."))
+
+    if not expense_account:
+        frappe.throw(_("Captured Direct BOM Wage Expense Account is missing."))
+
+    return {
+        "enabled": True,
+        "wage_type": "Direct",
+        "direct_wage_rate": rate,
+        "operating_component": operating_component,
+        "component_name": component_name,
+        "expense_account": expense_account,
+        "components": [],
+        "source": source,
+        "source_document": source_document,
     }
 
 
@@ -96,12 +208,13 @@ def get_wage_configuration(
     """
     Resolve labour configuration in priority order:
 
-    1. Work Order Operation override.
-    2. Captured BOM Operation configuration, when enabled.
-    3. Workstation defaults.
+    1. Explicit Work Order Operation override.
+    2. Captured direct BOM wage.
+    3. Captured legacy BOM component configuration.
+    4. Workstation defaults.
 
-    A captured disabled BOM configuration deliberately falls back to
-    Workstation defaults. It never reads the live BOM again.
+    A captured Disabled BOM configuration falls back to Workstation defaults.
+    The live BOM is never read here.
     """
 
     operation = None
@@ -131,37 +244,63 @@ def get_wage_configuration(
                 operation.name,
             )
 
-        # Second priority: captured BOM Operation configuration.
-        # The captured marker prevents later BOM edits from changing
-        # an existing Work Order's wage configuration.
-        if (
-            getattr(operation, "bom_wage_configuration_captured", 0)
-            and getattr(operation, "bom_wage_configuration_enabled", 0)
-        ):
-            source_components = (
-                operation.get("bom_labour_wage_components") or []
+        if getattr(operation, "bom_wage_configuration_captured", 0):
+            configuration_type = getattr(
+                operation,
+                "bom_wage_configuration_type",
+                None,
             )
 
-            if not source_components:
-                frappe.throw(
-                    _(
-                        "Work Order Operation {0} has an enabled BOM wage "
-                        "configuration but its captured component list is empty."
-                    ).format(frappe.bold(operation.name))
+            # Second priority: captured direct BOM wage.
+            if configuration_type == "Direct":
+                return make_direct_configuration(
+                    rate=operation.bom_direct_wage_rate,
+                    expense_account=operation.bom_direct_expense_account,
+                    source="BOM Operation",
+                    source_document=operation.bom_operation,
+                    operating_component=getattr(
+                        operation, "bom_direct_wage_component", None
+                    ),
+                    component_name=getattr(
+                        operation, "bom_direct_component_name", None
+                    ),
                 )
 
-            components = build_wage_components(
-                source_components,
-                company,
-            )
+            # Third priority: captured legacy BOM component configuration.
+            if (
+                configuration_type == "Components"
+                or (
+                    not configuration_type
+                    and getattr(operation, "bom_wage_configuration_enabled", 0)
+                )
+            ):
+                source_components = (
+                    operation.get("bom_labour_wage_components") or []
+                )
 
-            return make_configuration(
-                components,
-                "BOM Operation",
-                operation.bom_operation,
-            )
+                if not source_components:
+                    frappe.throw(
+                        _(
+                            "Work Order Operation {0} has an enabled BOM wage "
+                            "configuration but its captured component list is empty."
+                        ).format(frappe.bold(operation.name))
+                    )
 
-    # Third priority: Workstation defaults.
+                components = build_wage_components(
+                    source_components,
+                    company,
+                )
+
+                return make_configuration(
+                    components,
+                    "BOM Operation",
+                    operation.bom_operation,
+                )
+
+            # Disabled is an intentional captured decision.
+            # It falls through to Workstation defaults.
+
+    # Fourth priority: Workstation defaults.
     if not workstation:
         return make_configuration([])
 

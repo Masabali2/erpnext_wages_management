@@ -1,5 +1,3 @@
-
-import frappe
 from frappe.utils import flt
 
 from erpnext_wages_management.services.wage_configuration import (
@@ -23,17 +21,18 @@ def get_bom_operation_wage_quantity(doc, operation):
 
 
 def calculate_bom_wages(doc, method=None):
-    """
-    Validate BOM labour configuration and calculate planned wages.
-
-    BOM-specific components replace Workstation defaults when enabled.
-    Otherwise, Workstation defaults are used.
-    """
+    """Calculate BOM planned wages independently of machine operating costs."""
 
     total_planned_wages = 0
 
     for operation in doc.get("operations") or []:
-        if operation.use_bom_labour_wage_configuration:
+
+        # Method 1: Direct per-piece wage configured on this BOM Operation.
+        if operation.get("use_direct_bom_wage_cost"):
+            wage_rate = flt(operation.get("bom_wage_rate"))
+
+        # Method 2: Legacy BOM-specific Labour Components.
+        elif operation.get("use_bom_labour_wage_configuration"):
             components = operation.get("bom_labour_wage_components") or []
 
             validate_labour_components(
@@ -41,17 +40,25 @@ def calculate_bom_wages(doc, method=None):
                 require_components=True,
             )
 
-            wage_components = components
+            wage_rate = sum(
+                flt(
+                    row.get("wage_rate")
+                    if isinstance(row, dict)
+                    else row.wage_rate
+                )
+                for row in components
+            )
+
+        # Method 3: Workstation Labour Component defaults.
         else:
             configuration = get_wage_configuration(
                 workstation=operation.workstation,
             )
-            wage_components = configuration["components"]
 
-        wage_rate = sum(
-            flt(row.get("wage_rate") if isinstance(row, dict) else row.wage_rate)
-            for row in wage_components
-        )
+            wage_rate = sum(
+                flt(row.get("wage_rate"))
+                for row in configuration["components"]
+            )
 
         operation_qty = get_bom_operation_wage_quantity(
             doc,

@@ -1,4 +1,3 @@
-
 import frappe
 from frappe import _
 
@@ -12,11 +11,12 @@ from erpnext_wages_management.services.wage_calculation import (
 
 
 def get_snapshot_data(doc):
-    """Return the business data stored in the wage component snapshot."""
+    """Return the business data stored in the wage snapshot."""
 
     return [
         {
-            "operating_component": row.operating_component,
+            "wage_type": getattr(row, "wage_type", "Component"),
+            "operating_component": getattr(row, "operating_component", None),
             "component_name": row.component_name,
             "expense_account": row.expense_account,
             "wage_rate": row.wage_rate,
@@ -44,21 +44,68 @@ def validate_existing_snapshot(doc, previous_doc):
 
     if get_snapshot_data(doc) != get_snapshot_data(previous_doc):
         frappe.throw(
-            _("The captured labour component snapshot cannot be modified.")
+            _("The captured labour wage snapshot cannot be modified.")
         )
 
 
+def append_component_snapshot(doc, component, configuration):
+    """Append one component-based wage snapshot row."""
+
+    component_name = frappe.db.get_value(
+        "Workstation Operating Component",
+        component["operating_component"],
+        "component_name",
+    )
+
+    doc.append(
+        "wage_component_snapshot",
+        {
+            "wage_type": "Component",
+            "operating_component": component["operating_component"],
+            "component_name": component_name or component["operating_component"],
+            "expense_account": component["expense_account"],
+            "wage_rate": component["wage_rate"],
+            "configuration_source": configuration["source"],
+            "source_document": configuration["source_document"],
+        },
+    )
+
+
+def append_direct_snapshot(doc, configuration):
+    """Append one direct BOM wage snapshot row."""
+
+    operating_component = configuration.get("operating_component")
+
+    component_name = (
+        configuration.get("component_name")
+        or operating_component
+        or "Direct BOM Wage"
+    )
+
+    doc.append(
+        "wage_component_snapshot",
+        {
+            "wage_type": "Direct",
+            "operating_component": operating_component,
+            "component_name": component_name,
+            "expense_account": configuration["expense_account"],
+            "wage_rate": configuration["direct_wage_rate"],
+            "configuration_source": configuration["source"],
+            "source_document": configuration["source_document"],
+        },
+    )
+
+
 def capture_wage_configuration(doc, method=None):
-    """Capture the applicable labour components once per Job Card."""
+    """Capture the applicable wage configuration once per Job Card."""
 
     previous_doc = doc.get_doc_before_save()
 
-    # Once captured, the configuration must remain unchanged.
     if previous_doc and previous_doc.wage_configuration_captured:
         validate_existing_snapshot(doc, previous_doc)
         return
 
-    # Do not trust client-supplied snapshot values or capture flags.
+    # Never trust client-supplied snapshot values or capture flags.
     doc.set("wage_component_snapshot", [])
     doc.wage_calculation_enabled = 0
     doc.wage_configuration_source = None
@@ -74,24 +121,11 @@ def capture_wage_configuration(doc, method=None):
         company=doc.company,
     )
 
-    for component in configuration["components"]:
-        component_name = frappe.db.get_value(
-            "Workstation Operating Component",
-            component["operating_component"],
-            "component_name",
-        )
-
-        doc.append(
-            "wage_component_snapshot",
-            {
-                "operating_component": component["operating_component"],
-                "component_name": component_name or component["operating_component"],
-                "expense_account": component["expense_account"],
-                "wage_rate": component["wage_rate"],
-                "configuration_source": configuration["source"],
-                "source_document": configuration["source_document"],
-            },
-        )
+    if configuration.get("wage_type") == "Direct":
+        append_direct_snapshot(doc, configuration)
+    else:
+        for component in configuration.get("components") or []:
+            append_component_snapshot(doc, component, configuration)
 
     doc.wage_calculation_enabled = configuration["enabled"]
     doc.wage_configuration_source = configuration["source"]
@@ -99,21 +133,41 @@ def capture_wage_configuration(doc, method=None):
 
 
 def update_job_card_labour_wage(doc):
-    """Calculate wages using the captured component snapshot."""
+    """Calculate wages exclusively from the captured snapshot."""
 
     if not doc.wage_configuration_captured:
         return
 
-    configuration = {
-        "enabled": bool(doc.wage_calculation_enabled),
-        "components": [
-            {
-                "operating_component": row.operating_component,
-                "wage_rate": row.wage_rate,
-            }
-            for row in doc.get("wage_component_snapshot") or []
-        ],
-    }
+    snapshots = doc.get("wage_component_snapshot") or []
+
+    direct_snapshot = next(
+        (
+            row
+            for row in snapshots
+            if getattr(row, "wage_type", "Component") == "Direct"
+        ),
+        None,
+    )
+
+    if direct_snapshot:
+        configuration = {
+            "enabled": bool(doc.wage_calculation_enabled),
+            "wage_type": "Direct",
+            "direct_wage_rate": direct_snapshot.wage_rate,
+            "components": [],
+        }
+    else:
+        configuration = {
+            "enabled": bool(doc.wage_calculation_enabled),
+            "wage_type": "Component",
+            "components": [
+                {
+                    "operating_component": row.operating_component,
+                    "wage_rate": row.wage_rate,
+                }
+                for row in snapshots
+            ],
+        }
 
     result = calculate_labour_wage(
         wage_configuration=configuration,
@@ -148,12 +202,9 @@ def refresh_corrective_work_order_wages(doc, method=None):
         "add_corrective_operation_cost_in_finished_good_valuation",
     )
 
-    # ERPNext already saves the Work Order when this setting is enabled.
     if include_corrective_cost:
         return
 
     work_order = frappe.get_doc("Work Order", doc.work_order)
-
-    # Allow saving an already submitted Work Order.
     work_order.flags.ignore_validate_update_after_submit = True
     work_order.save()

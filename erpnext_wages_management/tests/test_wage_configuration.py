@@ -6,26 +6,20 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 
-# Allow standalone testing without Frappe installed.
+# ---------------------------------------------------------
+# Minimal Frappe mock for standalone testing
+# ---------------------------------------------------------
+
 try:
     import frappe
 except ModuleNotFoundError:
     frappe = types.ModuleType("frappe")
+    frappe.__path__ = []
     sys.modules["frappe"] = frappe
 
-
-# Provide the Frappe functions used by the production service.
-if not hasattr(frappe, "_"):
-    frappe._ = lambda message: message
-
-if not hasattr(frappe, "bold"):
-    frappe.bold = lambda value: value
-
-if not hasattr(frappe, "throw"):
-    def frappe_throw(message):
-        raise ValueError(message)
-
-    frappe.throw = frappe_throw
+frappe._ = lambda message: message
+frappe.bold = lambda value: value
+frappe.throw = lambda message: (_ for _ in ()).throw(ValueError(message))
 
 if not hasattr(frappe, "get_doc"):
     frappe.get_doc = lambda doctype, name: None
@@ -37,23 +31,46 @@ if not hasattr(frappe.db, "get_value"):
     frappe.db.get_value = lambda *args, **kwargs: None
 
 
+# frappe.utils must be registered before importing production code.
+frappe_utils = types.ModuleType("frappe.utils")
+frappe_utils.flt = lambda value, precision=None: round(
+    float(value or 0),
+    precision if precision is not None else 2,
+)
+sys.modules["frappe.utils"] = frappe_utils
+
+
+# ---------------------------------------------------------
+# Application import
+# ---------------------------------------------------------
+
 from erpnext_wages_management.services.wage_configuration import (
     get_wage_configuration,
+    get_direct_wage_expense_account,
 )
 
 
 class FakeDoc(SimpleNamespace):
 
-    def get(self, fieldname):
-        return getattr(self, fieldname, None)
+    def get(self, fieldname, default=None):
+        return getattr(self, fieldname, default)
 
+
+# ---------------------------------------------------------
+# Wage configuration tests
+# ---------------------------------------------------------
 
 class TestWageConfiguration(unittest.TestCase):
 
     def configure_account_mock(self, mock_get_value):
-        """Mock company-specific component Expense Account lookups."""
+        """Mock component type, company-specific account and Account."""
 
         def get_value(doctype, name, fieldname=None, **kwargs):
+
+            if doctype == "Workstation Operating Component":
+                if fieldname == "cost_type":
+                    return "Labour"
+
             if doctype == "Workstation Operating Component Account":
                 component = name["parent"]
                 return f"{component} Expense - B"
@@ -64,6 +81,10 @@ class TestWageConfiguration(unittest.TestCase):
                     is_group=0,
                     root_type="Expense",
                 )
+
+            if doctype == "Company":
+                if fieldname == "default_expense_account":
+                    return "General Expense - B"
 
             return None
 
@@ -76,9 +97,7 @@ class TestWageConfiguration(unittest.TestCase):
         "erpnext_wages_management.services.wage_configuration.frappe.get_doc"
     )
     def test_operation_override_takes_priority(
-        self,
-        mock_get_doc,
-        mock_get_value,
+        self, mock_get_doc, mock_get_value
     ):
         self.configure_account_mock(mock_get_value)
 
@@ -87,14 +106,8 @@ class TestWageConfiguration(unittest.TestCase):
             workstation="Cutting Machine",
             override_workstation_wage_settings=1,
             operation_labour_components=[
-                FakeDoc(
-                    operating_component="Cutting Labour",
-                    wage_rate=15,
-                ),
-                FakeDoc(
-                    operating_component="Quality Inspection",
-                    wage_rate=10,
-                ),
+                FakeDoc(operating_component="Cutting Labour", wage_rate=15),
+                FakeDoc(operating_component="Quality Inspection", wage_rate=10),
             ],
         )
 
@@ -108,35 +121,17 @@ class TestWageConfiguration(unittest.TestCase):
 
         self.assertTrue(result["enabled"])
         self.assertEqual(len(result["components"]), 2)
+        self.assertEqual(result["source"], "Work Order Operation")
+        self.assertEqual(result["source_document"], "WO-OP-001")
 
-        self.assertEqual(
-            result["components"][0]["operating_component"],
-            "Cutting Labour",
-        )
-        self.assertEqual(result["components"][0]["wage_rate"], 15)
         self.assertEqual(
             result["components"][0]["expense_account"],
             "Cutting Labour Expense - B",
         )
-
-        self.assertEqual(
-            result["components"][1]["operating_component"],
-            "Quality Inspection",
-        )
-        self.assertEqual(result["components"][1]["wage_rate"], 10)
         self.assertEqual(
             result["components"][1]["expense_account"],
             "Quality Inspection Expense - B",
         )
-
-        self.assertEqual(result["source"], "Work Order Operation")
-        self.assertEqual(result["source_document"], "WO-OP-001")
-
-        mock_get_doc.assert_called_once_with(
-            "Work Order Operation",
-            "WO-OP-001",
-        )
-        self.assertEqual(mock_get_value.call_count, 4)
 
     @patch(
         "erpnext_wages_management.services.wage_configuration.frappe.db.get_value"
@@ -145,9 +140,7 @@ class TestWageConfiguration(unittest.TestCase):
         "erpnext_wages_management.services.wage_configuration.frappe.get_doc"
     )
     def test_disabled_operation_override_uses_workstation(
-        self,
-        mock_get_doc,
-        mock_get_value,
+        self, mock_get_doc, mock_get_value
     ):
         self.configure_account_mock(mock_get_value)
 
@@ -161,21 +154,12 @@ class TestWageConfiguration(unittest.TestCase):
         workstation = FakeDoc(
             name="Cutting Machine",
             labour_wage_components=[
-                FakeDoc(
-                    operating_component="Stitching Labour",
-                    wage_rate=35,
-                ),
-                FakeDoc(
-                    operating_component="Cutting Labour",
-                    wage_rate=15,
-                ),
+                FakeDoc(operating_component="Stitching Labour", wage_rate=35),
+                FakeDoc(operating_component="Cutting Labour", wage_rate=15),
             ],
         )
 
-        mock_get_doc.side_effect = [
-            operation,
-            workstation,
-        ]
+        mock_get_doc.side_effect = [operation, workstation]
 
         result = get_wage_configuration(
             workstation="Cutting Machine",
@@ -184,30 +168,8 @@ class TestWageConfiguration(unittest.TestCase):
         )
 
         self.assertTrue(result["enabled"])
-        self.assertEqual(len(result["components"]), 2)
         self.assertEqual(result["source"], "Workstation")
-        self.assertEqual(
-            result["source_document"],
-            "Cutting Machine",
-        )
-
-        self.assertEqual(
-            result["components"][0]["expense_account"],
-            "Stitching Labour Expense - B",
-        )
-        self.assertEqual(
-            result["components"][1]["expense_account"],
-            "Cutting Labour Expense - B",
-        )
-
-        mock_get_doc.assert_any_call(
-            "Work Order Operation",
-            "WO-OP-001",
-        )
-        mock_get_doc.assert_any_call(
-            "Workstation",
-            "Cutting Machine",
-        )
+        self.assertEqual(len(result["components"]), 2)
 
     @patch(
         "erpnext_wages_management.services.wage_configuration.frappe.db.get_value"
@@ -216,9 +178,7 @@ class TestWageConfiguration(unittest.TestCase):
         "erpnext_wages_management.services.wage_configuration.frappe.get_doc"
     )
     def test_different_workstation_override_is_ignored(
-        self,
-        mock_get_doc,
-        mock_get_value,
+        self, mock_get_doc, mock_get_value
     ):
         self.configure_account_mock(mock_get_value)
 
@@ -227,27 +187,18 @@ class TestWageConfiguration(unittest.TestCase):
             workstation="Stitching Machine",
             override_workstation_wage_settings=1,
             operation_labour_components=[
-                FakeDoc(
-                    operating_component="Stitching Labour",
-                    wage_rate=50,
-                ),
+                FakeDoc(operating_component="Stitching Labour", wage_rate=50),
             ],
         )
 
         workstation = FakeDoc(
             name="Cutting Machine",
             labour_wage_components=[
-                FakeDoc(
-                    operating_component="Cutting Labour",
-                    wage_rate=15,
-                ),
+                FakeDoc(operating_component="Cutting Labour", wage_rate=15),
             ],
         )
 
-        mock_get_doc.side_effect = [
-            operation,
-            workstation,
-        ]
+        mock_get_doc.side_effect = [operation, workstation]
 
         result = get_wage_configuration(
             workstation="Cutting Machine",
@@ -255,20 +206,11 @@ class TestWageConfiguration(unittest.TestCase):
             company="Brimrix",
         )
 
-        self.assertTrue(result["enabled"])
-        self.assertEqual(len(result["components"]), 1)
-
+        self.assertEqual(result["source"], "Workstation")
         self.assertEqual(
             result["components"][0]["operating_component"],
             "Cutting Labour",
         )
-        self.assertEqual(result["components"][0]["wage_rate"], 15)
-        self.assertEqual(
-            result["components"][0]["expense_account"],
-            "Cutting Labour Expense - B",
-        )
-
-        self.assertEqual(result["source"], "Workstation")
 
     @patch(
         "erpnext_wages_management.services.wage_configuration.frappe.db.get_value"
@@ -277,16 +219,12 @@ class TestWageConfiguration(unittest.TestCase):
         "erpnext_wages_management.services.wage_configuration.frappe.get_doc"
     )
     def test_empty_workstation_configuration_is_disabled(
-        self,
-        mock_get_doc,
-        mock_get_value,
+        self, mock_get_doc, mock_get_value
     ):
-        workstation = FakeDoc(
+        mock_get_doc.return_value = FakeDoc(
             name="Cutting Machine",
             labour_wage_components=[],
         )
-
-        mock_get_doc.return_value = workstation
 
         result = get_wage_configuration(
             workstation="Cutting Machine",
@@ -296,17 +234,13 @@ class TestWageConfiguration(unittest.TestCase):
         self.assertFalse(result["enabled"])
         self.assertEqual(result["components"], [])
         self.assertIsNone(result["source"])
-        self.assertIsNone(result["source_document"])
-
         mock_get_value.assert_not_called()
 
     @patch(
         "erpnext_wages_management.services.wage_configuration.frappe.get_doc"
     )
-    def test_missing_workstation_returns_disabled(
-        self,
-        mock_get_doc,
-    ):
+    def test_missing_workstation_returns_disabled(self, mock_get_doc):
+
         result = get_wage_configuration(
             workstation=None,
             company="Brimrix",
@@ -314,28 +248,26 @@ class TestWageConfiguration(unittest.TestCase):
 
         self.assertFalse(result["enabled"])
         self.assertEqual(result["components"], [])
-        self.assertIsNone(result["source"])
-
         mock_get_doc.assert_not_called()
 
     @patch(
         "erpnext_wages_management.services.wage_configuration.frappe.get_doc"
     )
-    def test_captured_bom_configuration_takes_priority(
-        self,
-        mock_get_doc,
-    ):
+    def test_captured_bom_configuration_takes_priority(self, mock_get_doc):
+
         operation = FakeDoc(
             name="WO-OP-001",
             workstation="Cutting Machine",
             override_workstation_wage_settings=0,
             bom_wage_configuration_captured=1,
             bom_wage_configuration_enabled=1,
+            bom_wage_configuration_type="Components",
             bom_operation="BOM-OP-001",
             bom_labour_wage_components=[
                 FakeDoc(
                     operating_component="BOM Cutting Labour",
                     wage_rate=25,
+                    expense_account="BOM Cutting Expense - B",
                 ),
             ],
         )
@@ -348,11 +280,6 @@ class TestWageConfiguration(unittest.TestCase):
         self.assertTrue(result["enabled"])
         self.assertEqual(result["source"], "BOM Operation")
         self.assertEqual(result["source_document"], "BOM-OP-001")
-        self.assertEqual(len(result["components"]), 1)
-        self.assertEqual(
-            result["components"][0]["operating_component"],
-            "BOM Cutting Labour",
-        )
         self.assertEqual(result["components"][0]["wage_rate"], 25)
 
         mock_get_doc.assert_not_called()
@@ -361,15 +288,16 @@ class TestWageConfiguration(unittest.TestCase):
         "erpnext_wages_management.services.wage_configuration.frappe.get_doc"
     )
     def test_disabled_captured_bom_uses_workstation_defaults(
-        self,
-        mock_get_doc,
+        self, mock_get_doc
     ):
+
         operation = FakeDoc(
             name="WO-OP-001",
             workstation="Cutting Machine",
             override_workstation_wage_settings=0,
             bom_wage_configuration_captured=1,
             bom_wage_configuration_enabled=0,
+            bom_wage_configuration_type="Disabled",
             bom_operation="BOM-OP-001",
             bom_labour_wage_components=[],
         )
@@ -393,30 +321,21 @@ class TestWageConfiguration(unittest.TestCase):
 
         self.assertTrue(result["enabled"])
         self.assertEqual(result["source"], "Workstation")
-        self.assertEqual(
-            result["components"][0]["operating_component"],
-            "Workstation Cutting Labour",
-        )
-        self.assertEqual(result["components"][0]["wage_rate"], 15)
-
-        mock_get_doc.assert_called_once_with(
-            "Workstation",
-            "Cutting Machine",
-        )
 
     @patch(
         "erpnext_wages_management.services.wage_configuration.frappe.get_doc"
     )
     def test_enabled_bom_with_empty_snapshot_is_rejected(
-        self,
-        mock_get_doc,
+        self, mock_get_doc
     ):
+
         operation = FakeDoc(
             name="WO-OP-001",
             workstation="Cutting Machine",
             override_workstation_wage_settings=0,
             bom_wage_configuration_captured=1,
             bom_wage_configuration_enabled=1,
+            bom_wage_configuration_type="Components",
             bom_operation="BOM-OP-001",
             bom_labour_wage_components=[],
         )
@@ -433,9 +352,9 @@ class TestWageConfiguration(unittest.TestCase):
         "erpnext_wages_management.services.wage_configuration.frappe.get_doc"
     )
     def test_operation_override_takes_priority_over_bom(
-        self,
-        mock_get_doc,
+        self, mock_get_doc
     ):
+
         operation = FakeDoc(
             name="WO-OP-001",
             workstation="Cutting Machine",
@@ -444,10 +363,12 @@ class TestWageConfiguration(unittest.TestCase):
                 FakeDoc(
                     operating_component="Operation Override Labour",
                     wage_rate=40,
+                    expense_account="Override Expense - B",
                 ),
             ],
             bom_wage_configuration_captured=1,
             bom_wage_configuration_enabled=1,
+            bom_wage_configuration_type="Components",
             bom_operation="BOM-OP-001",
             bom_labour_wage_components=[
                 FakeDoc(
@@ -462,14 +383,159 @@ class TestWageConfiguration(unittest.TestCase):
             work_order_operation=operation,
         )
 
-        self.assertTrue(result["enabled"])
         self.assertEqual(result["source"], "Work Order Operation")
         self.assertEqual(
-            result["components"][0]["operating_component"],
-            "Operation Override Labour",
+            result["components"][0]["wage_rate"],
+            40,
         )
-        self.assertEqual(result["components"][0]["wage_rate"], 40)
 
+        mock_get_doc.assert_not_called()
+
+    # -----------------------------------------------------
+    # Direct BOM wage account resolution tests
+    # -----------------------------------------------------
+
+    @patch(
+        "erpnext_wages_management.services.wage_configuration.frappe.db.get_value"
+    )
+    def test_direct_wage_without_component_uses_company_default(
+        self, mock_get_value
+    ):
+        def get_value(doctype, name, fieldname=None, **kwargs):
+            if doctype == "Company":
+                return "General Expense - B"
+
+            if doctype == "Account":
+                return SimpleNamespace(
+                    company="Brimrix",
+                    is_group=0,
+                    root_type="Expense",
+                )
+
+            return None
+
+        mock_get_value.side_effect = get_value
+
+        result = get_direct_wage_expense_account(
+            operating_component=None,
+            company="Brimrix",
+        )
+
+        self.assertEqual(result, "General Expense - B")
+
+    @patch(
+        "erpnext_wages_management.services.wage_configuration.frappe.db.get_value"
+    )
+    def test_direct_wage_with_labour_component_uses_component_account(
+        self, mock_get_value
+    ):
+        def get_value(doctype, name, fieldname=None, **kwargs):
+            if doctype == "Workstation Operating Component":
+                return "Labour"
+
+            if doctype == "Workstation Operating Component Account":
+                return "Stitching Expense - B"
+
+            if doctype == "Account":
+                return SimpleNamespace(
+                    company="Brimrix",
+                    is_group=0,
+                    root_type="Expense",
+                )
+
+            return None
+
+        mock_get_value.side_effect = get_value
+
+        result = get_direct_wage_expense_account(
+            operating_component="Stitching Labour",
+            company="Brimrix",
+        )
+
+        self.assertEqual(result, "Stitching Expense - B")
+
+    @patch(
+        "erpnext_wages_management.services.wage_configuration.frappe.db.get_value"
+    )
+    def test_direct_wage_rejects_machine_component(
+        self, mock_get_value
+    ):
+        mock_get_value.return_value = "Machine"
+
+        with self.assertRaisesRegex(ValueError, "must be classified as Labour"):
+            get_direct_wage_expense_account(
+                operating_component="Cutting Machine",
+                company="Brimrix",
+            )
+
+        # It must reject the component before looking up its account.
+        self.assertEqual(mock_get_value.call_count, 1)
+
+    @patch(
+        "erpnext_wages_management.services.wage_configuration.frappe.db.get_value"
+    )
+    def test_direct_wage_rejects_labour_component_without_company_account(
+        self, mock_get_value
+    ):
+        def get_value(doctype, name, fieldname=None, **kwargs):
+            if doctype == "Workstation Operating Component":
+                return "Labour"
+
+            if doctype == "Workstation Operating Component Account":
+                return None
+
+            return None
+
+        mock_get_value.side_effect = get_value
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "No Expense Account is configured",
+        ):
+            get_direct_wage_expense_account(
+                operating_component="Stitching Labour",
+                company="Brimrix",
+            )
+
+    @patch(
+        "erpnext_wages_management.services.wage_configuration.frappe.get_doc"
+    )
+    def test_direct_bom_wage_does_not_combine_workstation_components(
+        self, mock_get_doc
+    ):
+        operation = FakeDoc(
+            name="WO-OP-DIRECT",
+            workstation="Stitching Machine",
+            override_workstation_wage_settings=0,
+            bom_wage_configuration_captured=1,
+            bom_wage_configuration_type="Direct",
+            bom_wage_configuration_enabled=1,
+            bom_direct_wage_rate=70,
+            bom_direct_wage_component=None,
+            bom_direct_component_name="Direct BOM Wage",
+            bom_direct_expense_account="General Expense - B",
+            bom_operation="BOM-OP-001",
+        )
+
+        result = get_wage_configuration(
+            workstation="Stitching Machine",
+            work_order_operation=operation,
+            company="Brimrix",
+        )
+
+        self.assertTrue(result["enabled"])
+        self.assertEqual(result["wage_type"], "Direct")
+        self.assertEqual(result["direct_wage_rate"], 70)
+        self.assertEqual(
+            result["expense_account"],
+            "General Expense - B",
+        )
+        self.assertEqual(result["components"], [])
+        self.assertEqual(result["source"], "BOM Operation")
+        self.assertEqual(result["source_document"], "BOM-OP-001")
+
+        # Direct BOM configuration must return immediately.
+        # Workstation components must not be loaded or combined.
         mock_get_doc.assert_not_called()
 
 

@@ -1,4 +1,3 @@
-
 from frappe.utils import flt
 
 
@@ -7,8 +6,9 @@ def calculate_labour_wage(
     completed_qty=0,
 ):
     """
-    Calculate individual labour component wages using completed quantity.
-    Machine operating costs are calculated separately by ERPNext.
+    Calculate direct or component-based labour wages.
+
+    Machine operating costs remain separate and are calculated by ERPNext.
     """
 
     result = {
@@ -23,6 +23,33 @@ def calculate_labour_wage(
         return result
 
     quantity = max(0, flt(completed_qty))
+
+    if wage_configuration.get("wage_type") == "Direct":
+        rate = flt(wage_configuration.get("direct_wage_rate"))
+
+        if rate <= 0:
+            return result
+
+        total = quantity * rate
+
+        return {
+            "enabled": True,
+            "quantity": quantity,
+            "total_labour_wage": total,
+            "components": [
+                {
+                    "wage_type": "Direct",
+                    "wage_rate": rate,
+                    "quantity": quantity,
+                    "total_wage": total,
+                }
+            ],
+            "details": (
+                f"Direct BOM wage: {rate} × "
+                f"{quantity} pieces = {total}"
+            ),
+        }
+
     total_labour_wage = 0
     component_results = []
 

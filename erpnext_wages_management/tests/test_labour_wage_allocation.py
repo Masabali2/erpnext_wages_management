@@ -18,9 +18,7 @@ except ModuleNotFoundError:
     sys.modules["frappe"] = frappe
 
 frappe._ = lambda message: message
-frappe.throw = lambda message: (_ for _ in ()).throw(
-    ValueError(message)
-)
+frappe.throw = lambda message: (_ for _ in ()).throw(ValueError(message))
 
 if not hasattr(frappe, "db"):
     frappe.db = SimpleNamespace()
@@ -49,7 +47,7 @@ sys.modules["frappe.utils"] = frappe_utils
 
 
 # ---------------------------------------------------------
-# Minimal ERPNext mocks for Stock Entry handler testing
+# Minimal ERPNext mocks
 # ---------------------------------------------------------
 
 try:
@@ -100,7 +98,7 @@ from erpnext_wages_management.manufacturing.stock_entry import (
 
 
 # ---------------------------------------------------------
-# Fake Stock Entry document
+# Fake documents and Frappe dictionary
 # ---------------------------------------------------------
 
 class FakeStockEntry:
@@ -131,6 +129,12 @@ class FakeStockEntry:
 
     def append(self, fieldname, value):
         getattr(self, fieldname).append(value)
+
+
+class FakeFrappeDict(SimpleNamespace):
+
+    def get(self, key, default=None):
+        return getattr(self, key, default)
 
 
 # ---------------------------------------------------------
@@ -174,12 +178,13 @@ class TestLabourWageAllocation(unittest.TestCase):
         )
 
         self.snapshots[name] = [
-            SimpleNamespace(
+            FakeFrappeDict(
+                wage_type=wage_type,
                 operating_component=component,
                 expense_account=account,
                 wage_rate=rate,
             )
-            for component, account, rate in components
+            for wage_type, component, account, rate in components
         ]
 
     def add_allocated_row(self, operation, account, amount):
@@ -201,8 +206,8 @@ class TestLabourWageAllocation(unittest.TestCase):
             10,
             150,
             [
-                ("Labour A", "Wages Payable - B", 10),
-                ("Labour B", "Wages Payable - B", 5),
+                ("Component", "Labour A", "Wages Payable - B", 10),
+                ("Component", "Labour B", "Wages Payable - B", 5),
             ],
         )
 
@@ -227,8 +232,8 @@ class TestLabourWageAllocation(unittest.TestCase):
             10,
             150,
             [
-                ("Labour A", "Wages Payable - B", 10),
-                ("Labour B", "Contract Labour - B", 5),
+                ("Component", "Labour A", "Wages Payable - B", 10),
+                ("Component", "Labour B", "Contract Labour - B", 5),
             ],
         )
 
@@ -247,6 +252,56 @@ class TestLabourWageAllocation(unittest.TestCase):
     @patch(
         "erpnext_wages_management.services.labour_wage_allocation.frappe.get_all"
     )
+    def test_direct_wage_without_component(self, mock_get_all):
+        self.add_job_card(
+            "JC-DIRECT-001",
+            "Cutting",
+            10,
+            500,
+            [
+                ("Direct", None, "Wages Payable - B", 50),
+            ],
+        )
+
+        mock_get_all.side_effect = self.mock_get_all
+
+        result = get_job_card_wage_totals("WO-001")
+
+        self.assertEqual(
+            result,
+            {
+                ("Cutting", "Wages Payable - B"): 500,
+            },
+        )
+
+    @patch(
+        "erpnext_wages_management.services.labour_wage_allocation.frappe.get_all"
+    )
+    def test_direct_wage_with_optional_component(self, mock_get_all):
+        self.add_job_card(
+            "JC-DIRECT-002",
+            "Stitching",
+            10,
+            700,
+            [
+                ("Direct", "Stitching Labour", "Wages Payable - B", 70),
+            ],
+        )
+
+        mock_get_all.side_effect = self.mock_get_all
+
+        result = get_job_card_wage_totals("WO-001")
+
+        self.assertEqual(
+            result,
+            {
+                ("Stitching", "Wages Payable - B"): 700,
+            },
+        )
+
+    @patch(
+        "erpnext_wages_management.services.labour_wage_allocation.frappe.get_all"
+    )
     def test_negative_wage_quantity_raises_error(self, mock_get_all):
         self.add_job_card(
             "JC-NEGATIVE",
@@ -254,7 +309,7 @@ class TestLabourWageAllocation(unittest.TestCase):
             -10,
             0,
             [
-                ("Stitching Labour", "Wages Payable - B", 100),
+                ("Component", "Stitching Labour", "Wages Payable - B", 100),
             ],
         )
 
@@ -264,6 +319,25 @@ class TestLabourWageAllocation(unittest.TestCase):
             ValueError,
             "negative labour wage quantity",
         ):
+            get_job_card_wage_totals("WO-001")
+
+    @patch(
+        "erpnext_wages_management.services.labour_wage_allocation.frappe.get_all"
+    )
+    def test_non_positive_snapshot_rate_raises_error(self, mock_get_all):
+        self.add_job_card(
+            "JC-ZERO-RATE",
+            "Stitching",
+            10,
+            0,
+            [
+                ("Direct", None, "Wages Payable - B", 0),
+            ],
+        )
+
+        mock_get_all.side_effect = self.mock_get_all
+
+        with self.assertRaisesRegex(ValueError, "non-positive wage rate"):
             get_job_card_wage_totals("WO-001")
 
     @patch(
@@ -305,7 +379,7 @@ class TestLabourWageAllocation(unittest.TestCase):
             10,
             1000,
             [
-                ("Stitching Labour", "Wages Payable - B", 100),
+                ("Component", "Stitching Labour", "Wages Payable - B", 100),
             ],
         )
 
@@ -344,7 +418,7 @@ class TestLabourWageAllocation(unittest.TestCase):
             10,
             1000,
             [
-                ("Stitching Labour", "Wages Payable - B", 100),
+                ("Component", "Stitching Labour", "Wages Payable - B", 100),
             ],
         )
 
@@ -374,7 +448,7 @@ class TestLabourWageAllocation(unittest.TestCase):
             10,
             1000,
             [
-                ("Cutting Labour", "Wages Payable - B", 100),
+                ("Component", "Cutting Labour", "Wages Payable - B", 100),
             ],
         )
 
@@ -416,7 +490,7 @@ class TestLabourWageAllocation(unittest.TestCase):
             10,
             1000,
             [
-                ("Stitching Labour", "Wages Payable - B", 100),
+                ("Component", "Stitching Labour", "Wages Payable - B", 100),
             ],
         )
 
@@ -460,7 +534,6 @@ class TestStockEntryLabourWageCosts(unittest.TestCase):
 
     def setUp(self):
         self.doc = FakeStockEntry()
-
         self.allocations = []
 
         self.account_currencies = {
@@ -585,23 +658,9 @@ class TestStockEntryLabourWageCosts(unittest.TestCase):
         self.assertEqual(wage_row["has_operating_cost"], 0)
 
     def test_creates_separate_rows_per_operation_and_account(self):
-        self.add_allocation(
-            "WOO-CUT",
-            "Wages Payable - B",
-            1000,
-        )
-
-        self.add_allocation(
-            "WOO-STITCH",
-            "Wages Payable - B",
-            1500,
-        )
-
-        self.add_allocation(
-            "WOO-STITCH",
-            "Foreign Wages - B",
-            2000,
-        )
+        self.add_allocation("WOO-CUT", "Wages Payable - B", 1000)
+        self.add_allocation("WOO-STITCH", "Wages Payable - B", 1500)
+        self.add_allocation("WOO-STITCH", "Foreign Wages - B", 2000)
 
         add_labour_wage_costs(self.doc)
 
@@ -611,10 +670,7 @@ class TestStockEntryLabourWageCosts(unittest.TestCase):
 
         self.assertEqual(
             {
-                (
-                    row["operation_id"],
-                    row["expense_account"],
-                )
+                (row["operation_id"], row["expense_account"])
                 for row in rows
             },
             {
@@ -624,9 +680,7 @@ class TestStockEntryLabourWageCosts(unittest.TestCase):
             },
         )
 
-        descriptions = {
-            row["description"] for row in rows
-        }
+        descriptions = {row["description"] for row in rows}
 
         self.assertIn("Labour Wages for operation Cutting", descriptions)
         self.assertIn("Labour Wages for operation Stitching", descriptions)
@@ -662,11 +716,7 @@ class TestStockEntryLabourWageCosts(unittest.TestCase):
 
         self.doc.additional_costs.append(native_row)
 
-        self.add_allocation(
-            "WOO-CUT",
-            "Wages Payable - B",
-            1000,
-        )
+        self.add_allocation("WOO-CUT", "Wages Payable - B", 1000)
 
         add_labour_wage_costs(self.doc)
         add_labour_wage_costs(self.doc)
@@ -678,11 +728,7 @@ class TestStockEntryLabourWageCosts(unittest.TestCase):
     def test_ignores_non_manufacture_stock_entry(self):
         self.doc.purpose = "Material Issue"
 
-        self.add_allocation(
-            "WOO-CUT",
-            "Wages Payable - B",
-            1000,
-        )
+        self.add_allocation("WOO-CUT", "Wages Payable - B", 1000)
 
         add_labour_wage_costs(self.doc)
 
@@ -691,11 +737,7 @@ class TestStockEntryLabourWageCosts(unittest.TestCase):
     def test_ignores_submitted_stock_entry(self):
         self.doc.docstatus = 1
 
-        self.add_allocation(
-            "WOO-CUT",
-            "Wages Payable - B",
-            1000,
-        )
+        self.add_allocation("WOO-CUT", "Wages Payable - B", 1000)
 
         add_labour_wage_costs(self.doc)
 

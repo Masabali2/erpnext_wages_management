@@ -1,4 +1,3 @@
-
 import frappe
 from frappe.utils import flt
 
@@ -34,6 +33,7 @@ def get_job_card_wage_totals(work_order):
                 "parentfield": "wage_component_snapshot",
             },
             fields=[
+                "wage_type",
                 "operating_component",
                 "expense_account",
                 "wage_rate",
@@ -51,9 +51,11 @@ def get_job_card_wage_totals(work_order):
         snapshot_total = 0
 
         for snapshot in snapshots:
+            wage_type = snapshot.get("wage_type") or "Component"
             operation_id = job_card.operation_id
             expense_account = snapshot.expense_account
             wage_rate = flt(snapshot.wage_rate)
+            operating_component = snapshot.get("operating_component")
 
             if not operation_id or not expense_account:
                 frappe.throw(
@@ -61,22 +63,37 @@ def get_job_card_wage_totals(work_order):
                     "labour wage snapshot."
                 )
 
-            if wage_rate < 0:
+            if wage_type not in ("Component", "Direct"):
                 frappe.throw(
-                    f"Job Card {job_card.name} has an invalid "
-                    f"wage rate for {snapshot.operating_component}."
+                    f"Job Card {job_card.name} has an unsupported "
+                    f"wage snapshot type: {wage_type}."
                 )
 
-            if wage_rate <= 0 or wage_quantity <= 0:
+            if wage_type == "Component" and not operating_component:
+                frappe.throw(
+                    f"Job Card {job_card.name} has a Component wage "
+                    "snapshot without a Labour Component."
+                )
+
+            # Direct wages may optionally reference a Labour Component.
+            # The snapshot controller validates its type when supplied.
+
+            if wage_rate <= 0:
+                frappe.throw(
+                    f"Job Card {job_card.name} has an invalid "
+                    "non-positive wage rate in its snapshot."
+                )
+
+            if wage_quantity <= 0:
                 continue
 
-            component_wage = wage_quantity * wage_rate
-            snapshot_total += component_wage
+            snapshot_wage = wage_quantity * wage_rate
+            snapshot_total += snapshot_wage
 
             key = (operation_id, expense_account)
 
             wage_totals[key] = (
-                wage_totals.get(key, 0) + component_wage
+                wage_totals.get(key, 0) + snapshot_wage
             )
 
         if (
@@ -130,7 +147,6 @@ def get_remaining_labour_wage_allocation(work_order):
 
     remaining_allocations = []
 
-    # Check keys from both sources, including orphaned historical allocations.
     all_keys = set(wage_totals) | set(allocated_totals)
 
     for operation_id, expense_account in sorted(all_keys):
