@@ -161,7 +161,7 @@ WAGE_CUSTOM_FIELDS = {
             "fieldname": "bom_wage_configuration_type",
             "label": "BOM Wage Configuration Type",
             "fieldtype": "Select",
-            "options": "Disabled\\nComponents\\nDirect",
+            "options": "Disabled\\nDirect\\nWorkstation\\nComponents",
             "default": "Disabled",
             "hidden": 1,
             "read_only": 1,

@@ -4,10 +4,6 @@ import types
 import unittest
 from types import SimpleNamespace
 
-import erpnext_wages_management.manufacturing.workstation as workstation_module
-import erpnext_wages_management.manufacturing.work_order_operation as operation_module
-
-
 # Provide a minimal Frappe mock when running outside a Frappe environment.
 try:
     import frappe
@@ -24,6 +20,10 @@ if not hasattr(frappe, "throw"):
 
 frappe._ = lambda message: message
 frappe.bold = lambda value: value
+
+
+import erpnext_wages_management.manufacturing.workstation as workstation_module
+import erpnext_wages_management.manufacturing.work_order_operation as operation_module
 
 
 # Mock frappe.utils.

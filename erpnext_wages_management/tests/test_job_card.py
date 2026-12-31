@@ -183,6 +183,61 @@ class TestJobCardWageCapture(unittest.TestCase):
         )
 
     @patch(
+        "erpnext_wages_management.manufacturing.job_card.frappe.db.get_value"
+    )
+    @patch(
+        "erpnext_wages_management.manufacturing.job_card.get_wage_configuration"
+    )
+    def test_capture_uses_captured_component_name_not_live(
+        self, mock_get_config, mock_get_value
+    ):
+        """Job Card snapshot must use the captured component name, not the
+        live component name. A later change to the original component's name
+        must not alter an existing Work Order's captured snapshot."""
+
+        # The Work Order Operation snapshot captured this component with its
+        # original name "Original Stitching Name".
+        mock_get_config.return_value = {
+            "enabled": True,
+            "components": [
+                {
+                    "operating_component": "Stitching",
+                    "wage_rate": 35,
+                    "expense_account": "Wages Payable - B",
+                    "component_name": "Original Stitching Name",
+                },
+            ],
+            "source": "Workstation",
+            "source_document": "WS-001",
+        }
+
+        # The live component name has been changed to "New Stitching Name".
+        # The Job Card capture must NOT use this live name.
+        mock_get_value.return_value = "New Stitching Name"
+
+        doc = FakeDoc(
+            wage_configuration_captured=0,
+            workstation="Cutting Machine",
+            company="Brimrix",
+            work_order=None,
+            operation=None,
+            operation_id=None,
+            wage_component_snapshot=[],
+        )
+
+        capture_wage_configuration(doc)
+
+        self.assertEqual(doc.wage_configuration_captured, 1)
+        self.assertEqual(len(doc.wage_component_snapshot), 1)
+
+        snapshot = doc.wage_component_snapshot[0]
+        self.assertEqual(snapshot.component_name, "Original Stitching Name")
+        self.assertNotEqual(snapshot.component_name, "New Stitching Name")
+
+        # get_value must NOT be called when component_name is already captured.
+        mock_get_value.assert_not_called()
+
+    @patch(
         "erpnext_wages_management.manufacturing.job_card.get_wage_configuration"
     )
     def test_capture_waits_for_operation_id(self, mock_get_config):

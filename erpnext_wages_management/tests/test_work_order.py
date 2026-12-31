@@ -65,6 +65,9 @@ if not hasattr(frappe.db, "get_value"):
 if not hasattr(frappe.db, "sql"):
     frappe.db.sql = None
 
+if not hasattr(frappe, "get_doc"):
+    frappe.get_doc = None
+
 if not hasattr(frappe, "get_all"):
     frappe.get_all = None
 
@@ -133,39 +136,46 @@ def make_operation(
 class TestWorkOrderBOMWageCapture(unittest.TestCase):
 
     @patch(
-        "erpnext_wages_management.manufacturing.work_order.frappe.get_all"
+        "erpnext_wages_management.manufacturing.work_order.frappe.get_doc"
     )
     @patch(
         "erpnext_wages_management.manufacturing.work_order.frappe.db.get_value"
     )
-    def test_enabled_bom_configuration_is_captured(
+    @patch(
+        "erpnext_wages_management.manufacturing.work_order.build_wage_components"
+    )
+    def test_workstation_configuration_is_captured(
         self,
+        mock_build,
         mock_get_value,
-        mock_get_all,
+        mock_get_doc,
     ):
         operation = make_operation()
 
         mock_get_value.return_value = SimpleNamespace(
             parent="BOM-001",
             operation="Cutting",
-            use_bom_labour_wage_configuration=1,
             use_direct_bom_wage_cost=0,
             bom_wage_rate=0,
+            workstation="Cutting Machine",
         )
 
-        mock_get_all.return_value = [
-            SimpleNamespace(
-                operating_component="Cutting Labour",
-                wage_rate=15,
-            ),
-            SimpleNamespace(
-                operating_component="Quality Labour",
-                wage_rate=10,
-            ),
+        mock_build.return_value = [
+            {
+                "operating_component": "Stitching",
+                "wage_rate": 20,
+                "expense_account": "Stitching Expense - B",
+            },
+            {
+                "operating_component": "Cutting",
+                "wage_rate": 15,
+                "expense_account": "Cutting Expense - B",
+            },
         ]
 
         doc = FakeDoc(
             bom_no="BOM-001",
+            company="Brimrix",
             operations=[operation],
         )
 
@@ -174,6 +184,10 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
         self.assertEqual(
             operation.bom_wage_configuration_captured,
             1,
+        )
+        self.assertEqual(
+            operation.bom_wage_configuration_type,
+            "Workstation",
         )
         self.assertEqual(
             operation.bom_wage_configuration_enabled,
@@ -185,54 +199,62 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
         )
         self.assertEqual(
             operation.bom_labour_wage_components[0].operating_component,
-            "Cutting Labour",
+            "Stitching",
         )
         self.assertEqual(
             operation.bom_labour_wage_components[0].wage_rate,
-            15,
+            20,
+        )
+        self.assertEqual(
+            operation.bom_labour_wage_components[0].expense_account,
+            "Stitching Expense - B",
         )
         self.assertEqual(
             operation.bom_labour_wage_components[1].operating_component,
-            "Quality Labour",
+            "Cutting",
+        )
+        self.assertEqual(
+            operation.bom_labour_wage_components[1].wage_rate,
+            15,
+        )
+        self.assertEqual(
+            operation.bom_labour_wage_components[1].expense_account,
+            "Cutting Expense - B",
         )
 
-        mock_get_all.assert_called_once_with(
-            "Work Order Operation Wage Component",
-            filters={
-                "parent": "BOM-OP-001",
-                "parenttype": "BOM Operation",
-                "parentfield": "bom_labour_wage_components",
-            },
-            fields=[
-                "operating_component",
-                "wage_rate",
-            ],
-            order_by="idx",
-        )
+        mock_get_doc.assert_called_once_with("Workstation", "Cutting Machine")
+        mock_build.assert_called_once()
 
     @patch(
-        "erpnext_wages_management.manufacturing.work_order.frappe.get_all"
+        "erpnext_wages_management.manufacturing.work_order.frappe.get_doc"
     )
     @patch(
         "erpnext_wages_management.manufacturing.work_order.frappe.db.get_value"
     )
-    def test_disabled_bom_configuration_is_captured(
+    @patch(
+        "erpnext_wages_management.manufacturing.work_order.build_wage_components"
+    )
+    def test_workstation_capture_without_components_is_disabled(
         self,
+        mock_build,
         mock_get_value,
-        mock_get_all,
+        mock_get_doc,
     ):
         operation = make_operation()
 
         mock_get_value.return_value = SimpleNamespace(
             parent="BOM-001",
             operation="Cutting",
-            use_bom_labour_wage_configuration=0,
             use_direct_bom_wage_cost=0,
             bom_wage_rate=0,
+            workstation="Cutting Machine",
         )
+
+        mock_build.return_value = []
 
         doc = FakeDoc(
             bom_no="BOM-001",
+            company="Brimrix",
             operations=[operation],
         )
 
@@ -243,6 +265,10 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
             1,
         )
         self.assertEqual(
+            operation.bom_wage_configuration_type,
+            "Disabled",
+        )
+        self.assertEqual(
             operation.bom_wage_configuration_enabled,
             0,
         )
@@ -251,32 +277,87 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
             [],
         )
 
-        mock_get_all.assert_not_called()
-
     @patch(
-        "erpnext_wages_management.manufacturing.work_order.frappe.get_all"
+        "erpnext_wages_management.manufacturing.work_order.frappe.get_doc"
     )
     @patch(
         "erpnext_wages_management.manufacturing.work_order.frappe.db.get_value"
     )
-    def test_existing_snapshot_is_not_overwritten(
+    @patch(
+        "erpnext_wages_management.manufacturing.work_order.build_wage_components"
+    )
+    def test_workstation_capture_without_workstation_is_disabled(
         self,
+        mock_build,
         mock_get_value,
-        mock_get_all,
+        mock_get_doc,
+    ):
+        operation = make_operation()
+        operation.workstation = None
+
+        mock_get_value.return_value = SimpleNamespace(
+            parent="BOM-001",
+            operation="Cutting",
+            use_direct_bom_wage_cost=0,
+            bom_wage_rate=0,
+            workstation=None,
+        )
+
+        mock_build.return_value = []
+
+        doc = FakeDoc(
+            bom_no="BOM-001",
+            company="Brimrix",
+            operations=[operation],
+        )
+
+        capture_bom_wage_configuration(doc)
+
+        self.assertEqual(
+            operation.bom_wage_configuration_captured,
+            1,
+        )
+        self.assertEqual(
+            operation.bom_wage_configuration_type,
+            "Disabled",
+        )
+        self.assertEqual(
+            operation.bom_wage_configuration_enabled,
+            0,
+        )
+
+        mock_get_doc.assert_not_called()
+        mock_build.assert_not_called()
+
+    @patch(
+        "erpnext_wages_management.manufacturing.work_order.frappe.get_doc"
+    )
+    @patch(
+        "erpnext_wages_management.manufacturing.work_order.frappe.db.get_value"
+    )
+    @patch(
+        "erpnext_wages_management.manufacturing.work_order.build_wage_components"
+    )
+    def test_workstation_configuration_is_not_overwritten(
+        self,
+        mock_build,
+        mock_get_value,
+        mock_get_doc,
     ):
         operation = make_operation(captured=1)
-
-        existing_component = SimpleNamespace(
-            operating_component="Original Labour",
-            wage_rate=25,
-        )
+        operation.bom_wage_configuration_type = "Workstation"
         operation.bom_wage_configuration_enabled = 1
         operation.bom_labour_wage_components = [
-            existing_component
+            SimpleNamespace(
+                operating_component="Original Labour",
+                wage_rate=25,
+                expense_account="Original Expense - B",
+            )
         ]
 
         doc = FakeDoc(
             bom_no="BOM-001",
+            company="Brimrix",
             operations=[operation],
         )
 
@@ -290,20 +371,29 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
             operation.bom_labour_wage_components[0].wage_rate,
             25,
         )
+        self.assertEqual(
+            operation.bom_labour_wage_components[0].expense_account,
+            "Original Expense - B",
+        )
 
         mock_get_value.assert_not_called()
-        mock_get_all.assert_not_called()
+        mock_get_doc.assert_not_called()
+        mock_build.assert_not_called()
 
     @patch(
-        "erpnext_wages_management.manufacturing.work_order.frappe.get_all"
+        "erpnext_wages_management.manufacturing.work_order.frappe.get_doc"
     )
     @patch(
         "erpnext_wages_management.manufacturing.work_order.frappe.db.get_value"
     )
-    def test_repeated_bom_operations_keep_separate_snapshots(
+    @patch(
+        "erpnext_wages_management.manufacturing.work_order.build_wage_components"
+    )
+    def test_repeated_workstation_operations_keep_separate_snapshots(
         self,
+        mock_build,
         mock_get_value,
-        mock_get_all,
+        mock_get_doc,
     ):
         first_operation = make_operation(
             bom_operation="BOM-OP-001",
@@ -319,36 +409,41 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
             SimpleNamespace(
                 parent="BOM-001",
                 operation="Stitching",
-                use_bom_labour_wage_configuration=1,
                 use_direct_bom_wage_cost=0,
                 bom_wage_rate=0,
+                workstation="Cutting Machine",
             ),
+            "Stitching Labour Name",
             SimpleNamespace(
                 parent="BOM-001",
                 operation="Stitching",
-                use_bom_labour_wage_configuration=1,
                 use_direct_bom_wage_cost=0,
                 bom_wage_rate=0,
+                workstation="Stitching Machine",
             ),
+            "Stitching Labour Name",
         ]
 
-        mock_get_all.side_effect = [
+        mock_build.side_effect = [
             [
-                SimpleNamespace(
-                    operating_component="Stitching Labour",
-                    wage_rate=20,
-                )
+                {
+                    "operating_component": "Stitching Labour",
+                    "wage_rate": 20,
+                    "expense_account": "Stitching Expense - B",
+                }
             ],
             [
-                SimpleNamespace(
-                    operating_component="Stitching Labour",
-                    wage_rate=35,
-                )
+                {
+                    "operating_component": "Stitching Labour",
+                    "wage_rate": 35,
+                    "expense_account": "Stitching Expense - B",
+                }
             ],
         ]
 
         doc = FakeDoc(
             bom_no="BOM-001",
+            company="Brimrix",
             operations=[
                 first_operation,
                 second_operation,
@@ -366,17 +461,108 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
             35,
         )
 
-        self.assertEqual(mock_get_all.call_count, 2)
+        self.assertEqual(mock_build.call_count, 2)
 
-        first_filters = mock_get_all.call_args_list[0].kwargs["filters"]
-        second_filters = mock_get_all.call_args_list[1].kwargs["filters"]
+    @patch(
+        "erpnext_wages_management.manufacturing.work_order.frappe.get_doc"
+    )
+    @patch(
+        "erpnext_wages_management.manufacturing.work_order.frappe.db.get_value"
+    )
+    @patch(
+        "erpnext_wages_management.manufacturing.work_order.build_wage_components"
+    )
+    def test_workstation_capture_includes_component_name(
+        self,
+        mock_build,
+        mock_get_value,
+        mock_get_doc,
+    ):
+        operation = make_operation()
 
-        self.assertEqual(first_filters["parent"], "BOM-OP-001")
-        self.assertEqual(second_filters["parent"], "BOM-OP-002")
+        mock_get_value.return_value = SimpleNamespace(
+            parent="BOM-001",
+            operation="Cutting",
+            use_direct_bom_wage_cost=0,
+            bom_wage_rate=0,
+            workstation="Cutting Machine",
+        )
 
-    # -----------------------------------------------------
-    # Direct BOM wage capture tests
-    # -----------------------------------------------------
+        mock_build.return_value = [
+            {
+                "operating_component": "Stitching",
+                "wage_rate": 20,
+                "expense_account": "Stitching Expense - B",
+            },
+        ]
+
+        mock_get_value.side_effect = [
+            SimpleNamespace(
+                parent="BOM-001",
+                operation="Cutting",
+                use_direct_bom_wage_cost=0,
+                bom_wage_rate=0,
+                workstation="Cutting Machine",
+            ),
+            "Stitching Component Name",
+        ]
+
+        doc = FakeDoc(
+            bom_no="BOM-001",
+            company="Brimrix",
+            operations=[operation],
+        )
+
+        capture_bom_wage_configuration(doc)
+
+        self.assertEqual(
+            operation.bom_labour_wage_components[0].component_name,
+            "Stitching Component Name",
+        )
+
+    @patch(
+        "erpnext_wages_management.manufacturing.work_order.frappe.get_doc"
+    )
+    @patch(
+        "erpnext_wages_management.manufacturing.work_order.frappe.db.get_value"
+    )
+    @patch(
+        "erpnext_wages_management.manufacturing.work_order.build_wage_components"
+    )
+    def test_workstation_component_name_change_does_not_affect_captured_wo(
+        self,
+        mock_build,
+        mock_get_value,
+        mock_get_doc,
+    ):
+        operation = make_operation(captured=1)
+        operation.bom_wage_configuration_type = "Workstation"
+        operation.bom_wage_configuration_enabled = 1
+        operation.bom_labour_wage_components = [
+            SimpleNamespace(
+                operating_component="Stitching",
+                component_name="Original Stitching Name",
+                wage_rate=20,
+                expense_account="Stitching Expense - B",
+            )
+        ]
+
+        doc = FakeDoc(
+            bom_no="BOM-001",
+            company="Brimrix",
+            operations=[operation],
+        )
+
+        capture_bom_wage_configuration(doc)
+
+        self.assertEqual(
+            operation.bom_labour_wage_components[0].component_name,
+            "Original Stitching Name",
+        )
+
+        mock_get_value.assert_not_called()
+        mock_get_doc.assert_not_called()
+        mock_build.assert_not_called()
 
     @patch(
         "erpnext_wages_management.manufacturing.work_order."
@@ -551,6 +737,135 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
 
     @patch(
         "erpnext_wages_management.manufacturing.work_order."
+        "get_direct_wage_expense_account"
+    )
+    @patch(
+        "erpnext_wages_management.manufacturing.work_order."
+        "frappe.db.get_value"
+    )
+    def test_direct_bom_wage_rejects_component_account_wrong_company(
+        self,
+        mock_get_value,
+        mock_get_expense_account,
+    ):
+        mock_get_value.return_value = SimpleNamespace(
+            parent="BOM-001",
+            operation="Cutting",
+            use_direct_bom_wage_cost=1,
+            bom_wage_rate=45,
+            bom_wage_component="Stitching Labour",
+            use_bom_labour_wage_configuration=0,
+        )
+
+        mock_get_expense_account.side_effect = ValueError(
+            "Account Stitching Expense - B does not belong to company Brimrix."
+        )
+
+        doc = FakeDoc(
+            bom_no="BOM-001",
+            company="Brimrix",
+            operations=[make_operation()],
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "does not belong to company Brimrix",
+        ):
+            capture_bom_wage_configuration(doc)
+
+        mock_get_expense_account.assert_called_once_with(
+            operating_component="Stitching Labour",
+            company="Brimrix",
+        )
+
+    @patch(
+        "erpnext_wages_management.manufacturing.work_order."
+        "get_direct_wage_expense_account"
+    )
+    @patch(
+        "erpnext_wages_management.manufacturing.work_order."
+        "frappe.db.get_value"
+    )
+    def test_direct_bom_wage_rejects_missing_company_default_account(
+        self,
+        mock_get_value,
+        mock_get_expense_account,
+    ):
+        mock_get_value.return_value = SimpleNamespace(
+            parent="BOM-001",
+            operation="Cutting",
+            use_direct_bom_wage_cost=1,
+            bom_wage_rate=45,
+            bom_wage_component=None,
+            use_bom_labour_wage_configuration=0,
+        )
+
+        mock_get_expense_account.side_effect = ValueError(
+            "No Expense Account is configured."
+        )
+
+        doc = FakeDoc(
+            bom_no="BOM-001",
+            company="Brimrix",
+            operations=[make_operation()],
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "No Expense Account is configured",
+        ):
+            capture_bom_wage_configuration(doc)
+
+        mock_get_expense_account.assert_called_once_with(
+            operating_component=None,
+            company="Brimrix",
+        )
+
+    @patch(
+        "erpnext_wages_management.manufacturing.work_order."
+        "get_direct_wage_expense_account"
+    )
+    @patch(
+        "erpnext_wages_management.manufacturing.work_order."
+        "frappe.db.get_value"
+    )
+    def test_direct_bom_wage_rejects_invalid_company_default_account(
+        self,
+        mock_get_value,
+        mock_get_expense_account,
+    ):
+        mock_get_value.return_value = SimpleNamespace(
+            parent="BOM-001",
+            operation="Cutting",
+            use_direct_bom_wage_cost=1,
+            bom_wage_rate=45,
+            bom_wage_component=None,
+            use_bom_labour_wage_configuration=0,
+        )
+
+        mock_get_expense_account.side_effect = ValueError(
+            "Account Bank Account must be a non-group Expense account."
+        )
+
+        doc = FakeDoc(
+            bom_no="BOM-001",
+            company="Brimrix",
+            operations=[make_operation()],
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "non-group Expense account",
+        ):
+            capture_bom_wage_configuration(doc)
+
+        mock_get_expense_account.assert_called_once_with(
+            operating_component=None,
+            company="Brimrix",
+        )
+
+    @patch(
+        "erpnext_wages_management.manufacturing.work_order."
         "frappe.db.get_value"
     )
     def test_direct_bom_wage_rejects_zero_rate(
@@ -580,12 +895,18 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
 
     @patch(
         "erpnext_wages_management.manufacturing.work_order."
+        "get_direct_wage_expense_account"
+    )
+    @patch(
+        "erpnext_wages_management.manufacturing.work_order."
         "frappe.db.get_value"
     )
-    def test_direct_and_legacy_bom_wages_cannot_both_be_enabled(
+    def test_direct_takes_priority_when_legacy_flag_also_set(
         self,
         mock_get_value,
+        mock_get_expense_account,
     ):
+        mock_get_expense_account.return_value = "Wages Expense - B"
         mock_get_value.return_value = SimpleNamespace(
             parent="BOM-001",
             operation="Cutting",
@@ -593,6 +914,7 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
             bom_wage_rate=45,
             bom_wage_component=None,
             use_bom_labour_wage_configuration=1,
+            workstation="Cutting Machine",
         )
 
         doc = FakeDoc(
@@ -601,57 +923,29 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
             operations=[make_operation()],
         )
 
-        with self.assertRaisesRegex(
-            ValueError,
-            "both Direct Wage Cost and legacy Labour Components",
-        ):
-            capture_bom_wage_configuration(doc)
-
-    @patch(
-        "erpnext_wages_management.manufacturing.work_order."
-        "frappe.db.get_value"
-    )
-    @patch(
-        "erpnext_wages_management.manufacturing.work_order."
-        "get_direct_wage_expense_account"
-    )
-    def test_existing_direct_snapshot_is_not_overwritten(
-        self,
-        mock_get_expense_account,
-        mock_get_value,
-    ):
-        operation = make_operation(captured=1)
-        operation.bom_wage_configuration_type = "Direct"
-        operation.bom_wage_configuration_enabled = 1
-        operation.bom_direct_wage_rate = 70
-        operation.bom_direct_wage_component = "Original Labour"
-        operation.bom_direct_component_name = "Original Labour"
-        operation.bom_direct_expense_account = "Original Expense - B"
-
-        doc = FakeDoc(
-            bom_no="BOM-001",
-            company="Brimrix",
-            operations=[operation],
-        )
-
         capture_bom_wage_configuration(doc)
 
-        self.assertEqual(operation.bom_direct_wage_rate, 70)
+        operation = doc.operations[0]
+
+        # Direct takes priority; legacy flag is ignored.
         self.assertEqual(
-            operation.bom_direct_wage_component,
-            "Original Labour",
+            operation.bom_wage_configuration_type,
+            "Direct",
         )
         self.assertEqual(
-            operation.bom_direct_component_name,
-            "Original Labour",
+            operation.bom_direct_wage_rate,
+            45,
         )
         self.assertEqual(
             operation.bom_direct_expense_account,
-            "Original Expense - B",
+            "Wages Expense - B",
         )
 
-        mock_get_value.assert_not_called()
-        mock_get_expense_account.assert_not_called()
+        mock_get_expense_account.assert_called_once_with(
+            operating_component=None,
+            company="Brimrix",
+        )
+        mock_get_value.assert_called_once()
 
 
 # =========================================================

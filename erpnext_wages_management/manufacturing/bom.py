@@ -3,9 +3,6 @@ from frappe.utils import flt
 from erpnext_wages_management.services.wage_configuration import (
     get_wage_configuration,
 )
-from erpnext_wages_management.services.wage_validation import (
-    validate_labour_components,
-)
 
 
 def get_bom_operation_wage_quantity(doc, operation):
@@ -31,25 +28,7 @@ def calculate_bom_wages(doc, method=None):
         if operation.get("use_direct_bom_wage_cost"):
             wage_rate = flt(operation.get("bom_wage_rate"))
 
-        # Method 2: Legacy BOM-specific Labour Components.
-        elif operation.get("use_bom_labour_wage_configuration"):
-            components = operation.get("bom_labour_wage_components") or []
-
-            validate_labour_components(
-                components,
-                require_components=True,
-            )
-
-            wage_rate = sum(
-                flt(
-                    row.get("wage_rate")
-                    if isinstance(row, dict)
-                    else row.wage_rate
-                )
-                for row in components
-            )
-
-        # Method 3: Workstation Labour Component defaults.
+        # Method 2: Workstation Labour Component defaults.
         else:
             configuration = get_wage_configuration(
                 workstation=operation.workstation,

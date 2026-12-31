@@ -45,8 +45,10 @@ sys.modules["frappe.utils"] = frappe_utils
 # ---------------------------------------------------------
 
 from erpnext_wages_management.services.wage_configuration import (
+    build_wage_components,
     get_wage_configuration,
     get_direct_wage_expense_account,
+    validate_expense_account,
 )
 
 
@@ -287,9 +289,10 @@ class TestWageConfiguration(unittest.TestCase):
     @patch(
         "erpnext_wages_management.services.wage_configuration.frappe.get_doc"
     )
-    def test_disabled_captured_bom_uses_workstation_defaults(
+    def test_disabled_captured_bom_returns_empty_configuration(
         self, mock_get_doc
     ):
+        """Captured Disabled must NOT fall through to live Workstation defaults."""
 
         operation = FakeDoc(
             name="WO-OP-001",
@@ -319,8 +322,9 @@ class TestWageConfiguration(unittest.TestCase):
             work_order_operation=operation,
         )
 
-        self.assertTrue(result["enabled"])
-        self.assertEqual(result["source"], "Workstation")
+        self.assertFalse(result["enabled"])
+        self.assertIsNone(result["source"])
+        self.assertEqual(result["components"], [])
 
     @patch(
         "erpnext_wages_management.services.wage_configuration.frappe.get_doc"
@@ -537,6 +541,161 @@ class TestWageConfiguration(unittest.TestCase):
         # Direct BOM configuration must return immediately.
         # Workstation components must not be loaded or combined.
         mock_get_doc.assert_not_called()
+
+
+class TestCapturedExpenseAccountValidation(unittest.TestCase):
+    """Test that captured expense accounts are validated, not silently used."""
+
+    def test_valid_captured_expense_account_passes(self):
+        """A valid captured expense account is accepted."""
+
+        components = [
+            {
+                "operating_component": "Stitching",
+                "wage_rate": 20,
+                "expense_account": "Stitching Expense - B",
+                "component_name": "Stitching Labour",
+            }
+        ]
+
+        # Patch frappe.db.get_value to return a valid Expense account.
+        with patch(
+            "erpnext_wages_management.services.wage_configuration."
+            "frappe.db.get_value"
+        ) as mock_get_value:
+            mock_get_value.return_value = SimpleNamespace(
+                company="Brimrix",
+                is_group=0,
+                root_type="Expense",
+            )
+
+            result = build_wage_components(components, company="Brimrix")
+
+            self.assertEqual(len(result), 1)
+            self.assertEqual(
+                result[0]["expense_account"], "Stitching Expense - B"
+            )
+
+    def test_captured_expense_account_wrong_company_is_rejected(self):
+        """A captured expense account belonging to another company is rejected."""
+
+        components = [
+            {
+                "operating_component": "Stitching",
+                "wage_rate": 20,
+                "expense_account": "Other Company Expense - B",
+                "component_name": "Stitching Labour",
+            }
+        ]
+
+        with patch(
+            "erpnext_wages_management.services.wage_configuration."
+            "frappe.db.get_value"
+        ) as mock_get_value:
+            mock_get_value.return_value = SimpleNamespace(
+                company="Other Company",
+                is_group=0,
+                root_type="Expense",
+            )
+
+            with self.assertRaises(ValueError):
+                build_wage_components(components, company="Brimrix")
+
+    def test_captured_group_account_is_rejected(self):
+        """A captured group account is rejected."""
+
+        components = [
+            {
+                "operating_component": "Stitching",
+                "wage_rate": 20,
+                "expense_account": "Group Expense Account",
+                "component_name": "Stitching Labour",
+            }
+        ]
+
+        with patch(
+            "erpnext_wages_management.services.wage_configuration."
+            "frappe.db.get_value"
+        ) as mock_get_value:
+            mock_get_value.return_value = SimpleNamespace(
+                company="Brimrix",
+                is_group=1,
+                root_type="Expense",
+            )
+
+            with self.assertRaises(ValueError):
+                build_wage_components(components, company="Brimrix")
+
+    def test_captured_non_expense_account_is_rejected(self):
+        """A captured non-Expense account is rejected."""
+
+        components = [
+            {
+                "operating_component": "Stitching",
+                "wage_rate": 20,
+                "expense_account": "Bank Account",
+                "component_name": "Stitching Labour",
+            }
+        ]
+
+        with patch(
+            "erpnext_wages_management.services.wage_configuration."
+            "frappe.db.get_value"
+        ) as mock_get_value:
+            mock_get_value.return_value = SimpleNamespace(
+                company="Brimrix",
+                is_group=0,
+                root_type="Asset",
+            )
+
+            with self.assertRaises(ValueError):
+                build_wage_components(components, company="Brimrix")
+
+    def test_captured_account_without_company_is_stored(self):
+        """When company is unknown, captured account is stored without validation."""
+
+        components = [
+            {
+                "operating_component": "Stitching",
+                "wage_rate": 20,
+                "expense_account": "Some Expense Account",
+                "component_name": "Stitching Labour",
+            }
+        ]
+
+        result = build_wage_components(components, company=None)
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(
+            result[0]["expense_account"], "Some Expense Account"
+        )
+
+    def test_historical_snapshot_without_account_uses_live_resolution(self):
+        """A historical snapshot without expense_account falls back to live resolution."""
+
+        with patch(
+            "erpnext_wages_management.services.wage_configuration."
+            "frappe.db.get_value"
+        ) as mock_get_value:
+            # Component account lookup returns a valid Expense account object.
+            mock_get_value.return_value = SimpleNamespace(
+                company="Brimrix",
+                is_group=0,
+                root_type="Expense",
+            )
+
+            components = [
+                {
+                    "operating_component": "Stitching",
+                    "wage_rate": 20,
+                    # No expense_account - historical snapshot
+                }
+            ]
+
+            result = build_wage_components(components, company="Brimrix")
+
+            self.assertEqual(len(result), 1)
+            self.assertTrue(result[0]["expense_account"])
 
 
 if __name__ == "__main__":

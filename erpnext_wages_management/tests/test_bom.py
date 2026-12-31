@@ -167,12 +167,8 @@ class TestBOMDirectWageCalculation(unittest.TestCase):
     @patch(
         "erpnext_wages_management.manufacturing.bom.get_wage_configuration"
     )
-    @patch(
-        "erpnext_wages_management.manufacturing.bom.validate_labour_components"
-    )
     def test_direct_bom_wage_calculates_planned_wages(
         self,
-        validate,
         get_configuration,
     ):
         operation = FakeOperation(
@@ -192,7 +188,6 @@ class TestBOMDirectWageCalculation(unittest.TestCase):
         self.assertEqual(bom.planned_wages_cost, 7000)
 
         get_configuration.assert_not_called()
-        validate.assert_not_called()
 
     @patch(
         "erpnext_wages_management.manufacturing.bom.get_wage_configuration"
@@ -279,24 +274,29 @@ class TestBOMDirectWageCalculation(unittest.TestCase):
 
 
 # ---------------------------------------------------------
-# Legacy BOM component tests
+# Legacy BOM flag ignored tests
 # ---------------------------------------------------------
 
-class TestBOMLegacyWageCalculation(unittest.TestCase):
+class TestBOMLegacyFlagIgnored(unittest.TestCase):
 
     @patch(
-        "erpnext_wages_management.manufacturing.bom.validate_labour_components"
+        "erpnext_wages_management.manufacturing.bom.get_wage_configuration"
     )
-    def test_enabled_bom_configuration_calculates_wages(
+    def test_legacy_flag_ignored_uses_workstation_path(
         self,
-        validate,
+        get_configuration,
     ):
+        get_configuration.return_value = {
+            "enabled": True,
+            "components": [
+                {"operating_component": "Stitching", "wage_rate": 20},
+                {"operating_component": "Cutting", "wage_rate": 15},
+            ],
+        }
+
         operation = FakeOperation(
             enabled=True,
-            components=[
-                make_component("Stitching", 20),
-                make_component("Cutting", 15),
-            ],
+            workstation="WS-001",
         )
 
         bom = FakeBOM(
@@ -305,58 +305,29 @@ class TestBOMLegacyWageCalculation(unittest.TestCase):
         )
 
         calculate_bom_wages(bom)
-
-        validate.assert_called_once_with(
-            operation.bom_labour_wage_components,
-            require_components=True,
-        )
 
         self.assertEqual(operation.planned_wages_cost, 3500)
         self.assertEqual(bom.planned_wages_cost, 3500)
 
-    @patch(
-        "erpnext_wages_management.manufacturing.bom.validate_labour_components"
-    )
-    def test_legacy_configuration_supports_dictionary_rows(
-        self,
-        validate,
-    ):
-        operation = FakeOperation(
-            enabled=True,
-            components=[
-                {
-                    "operating_component": "Stitching",
-                    "wage_rate": 25,
-                },
-                {
-                    "operating_component": "Cutting",
-                    "wage_rate": 15,
-                },
-            ],
-        )
-
-        bom = FakeBOM(
-            quantity=100,
-            operations=[operation],
-        )
-
-        calculate_bom_wages(bom)
-
-        self.assertEqual(operation.planned_wages_cost, 4000)
-        self.assertEqual(bom.planned_wages_cost, 4000)
+        get_configuration.assert_called_once_with(workstation="WS-001")
 
     @patch(
-        "erpnext_wages_management.manufacturing.bom.validate_labour_components"
+        "erpnext_wages_management.manufacturing.bom.get_wage_configuration"
     )
-    def test_legacy_configuration_uses_intermediate_quantity(
+    def test_legacy_flag_ignored_uses_intermediate_quantity(
         self,
-        validate,
+        get_configuration,
     ):
+        get_configuration.return_value = {
+            "enabled": True,
+            "components": [
+                {"operating_component": "Stitching", "wage_rate": 20},
+            ],
+        }
+
         operation = FakeOperation(
             enabled=True,
-            components=[
-                make_component("Stitching", 20),
-            ],
+            workstation="WS-001",
             finished_good_qty=60,
         )
 
@@ -370,6 +341,33 @@ class TestBOMLegacyWageCalculation(unittest.TestCase):
 
         self.assertEqual(operation.planned_wages_cost, 1200)
         self.assertEqual(bom.planned_wages_cost, 1200)
+
+        get_configuration.assert_called_once_with(workstation="WS-001")
+
+    @patch(
+        "erpnext_wages_management.manufacturing.bom.get_wage_configuration"
+    )
+    def test_direct_takes_priority_over_legacy_flag(
+        self,
+        get_configuration,
+    ):
+        operation = FakeOperation(
+            enabled=True,
+            use_direct_bom_wage_cost=1,
+            bom_wage_rate=70,
+        )
+
+        bom = FakeBOM(
+            quantity=100,
+            operations=[operation],
+        )
+
+        calculate_bom_wages(bom)
+
+        self.assertEqual(operation.planned_wages_cost, 7000)
+        self.assertEqual(bom.planned_wages_cost, 7000)
+
+        get_configuration.assert_not_called()
 
 
 # ---------------------------------------------------------

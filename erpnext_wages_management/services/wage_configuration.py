@@ -129,7 +129,13 @@ def get_direct_wage_expense_account(operating_component, company):
 
 
 def build_wage_components(source_components, company=None):
-    """Build resolved components, including Expense Accounts when supplied."""
+    """Build resolved components, using captured Expense Account when present.
+
+    When a captured expense_account exists, it is validated against the
+    existing account rules (exists, non-group Expense, company match) and
+    used as-is. When no captured account exists (historical snapshots), the
+    account is resolved from the live component mapping.
+    """
 
     components = []
 
@@ -137,16 +143,37 @@ def build_wage_components(source_components, company=None):
         if isinstance(row, dict):
             operating_component = row.get("operating_component")
             wage_rate = row.get("wage_rate")
+            expense_account = row.get("expense_account")
+            component_name = row.get("component_name")
         else:
             operating_component = row.operating_component
             wage_rate = row.wage_rate
+            expense_account = getattr(row, "expense_account", None)
+            component_name = getattr(row, "component_name", None)
 
         component = {
             "operating_component": operating_component,
             "wage_rate": wage_rate,
         }
 
-        if company:
+        if component_name:
+            component["component_name"] = component_name
+
+        if expense_account:
+            # Captured account: validate it exists, is non-group Expense,
+            # and belongs to the correct company. Do not silently fall back
+            # to live resolution. Skip validation when company is unknown
+            # (backward compatibility with callers that do not pass company).
+            if company:
+                component["expense_account"] = validate_expense_account(
+                    expense_account,
+                    company,
+                    _("Captured Expense Account"),
+                )
+            else:
+                component["expense_account"] = expense_account
+        elif company:
+            # No captured account (historical snapshot): resolve live.
             component["expense_account"] = get_component_expense_account(
                 operating_component,
                 company,
@@ -210,8 +237,9 @@ def get_wage_configuration(
 
     1. Explicit Work Order Operation override.
     2. Captured direct BOM wage.
-    3. Captured legacy BOM component configuration.
-    4. Workstation defaults.
+    3. Captured Workstation component configuration.
+    4. Captured legacy BOM component configuration (historical).
+    5. Workstation defaults (for uncaptured or Disabled Work Orders).
 
     A captured Disabled BOM configuration falls back to Workstation defaults.
     The live BOM is never read here.
@@ -266,14 +294,8 @@ def get_wage_configuration(
                     ),
                 )
 
-            # Third priority: captured legacy BOM component configuration.
-            if (
-                configuration_type == "Components"
-                or (
-                    not configuration_type
-                    and getattr(operation, "bom_wage_configuration_enabled", 0)
-                )
-            ):
+            # Third priority: captured Workstation component configuration.
+            if configuration_type == "Workstation":
                 source_components = (
                     operation.get("bom_labour_wage_components") or []
                 )
@@ -281,7 +303,33 @@ def get_wage_configuration(
                 if not source_components:
                     frappe.throw(
                         _(
-                            "Work Order Operation {0} has an enabled BOM wage "
+                            "Work Order Operation {0} has a captured Workstation "
+                            "wage configuration but its captured component list is empty."
+                        ).format(frappe.bold(operation.name))
+                    )
+
+                components = build_wage_components(
+                    source_components,
+                    company,
+                )
+
+                return make_configuration(
+                    components,
+                    "Workstation",
+                    operation.workstation,
+                )
+
+            # Fourth priority: captured legacy BOM component configuration.
+            # Historical snapshots are preserved and not reinterpreted as Workstation.
+            if configuration_type == "Components":
+                source_components = (
+                    operation.get("bom_labour_wage_components") or []
+                )
+
+                if not source_components:
+                    frappe.throw(
+                        _(
+                            "Work Order Operation {0} has a captured legacy BOM wage "
                             "configuration but its captured component list is empty."
                         ).format(frappe.bold(operation.name))
                     )
@@ -297,10 +345,16 @@ def get_wage_configuration(
                     operation.bom_operation,
                 )
 
-            # Disabled is an intentional captured decision.
-            # It falls through to Workstation defaults.
+            # Captured Disabled is an intentional decision: this operation has
+            # no wage configuration. Do NOT fall through to live Workstation
+            # defaults, otherwise later Workstation changes would silently
+            # alter an existing Work Order's captured decision.
+            if configuration_type == "Disabled":
+                return make_configuration([])
 
-    # Fourth priority: Workstation defaults.
+            # Disabled without a captured flag falls through to defaults.
+
+    # Fifth priority: Workstation defaults.
     if not workstation:
         return make_configuration([])
 

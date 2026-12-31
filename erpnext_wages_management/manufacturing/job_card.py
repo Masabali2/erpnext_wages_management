@@ -51,11 +51,14 @@ def validate_existing_snapshot(doc, previous_doc):
 def append_component_snapshot(doc, component, configuration):
     """Append one component-based wage snapshot row."""
 
-    component_name = frappe.db.get_value(
-        "Workstation Operating Component",
-        component["operating_component"],
-        "component_name",
-    )
+    component_name = component.get("component_name")
+
+    if not component_name:
+        component_name = frappe.db.get_value(
+            "Workstation Operating Component",
+            component["operating_component"],
+            "component_name",
+        )
 
     doc.append(
         "wage_component_snapshot",

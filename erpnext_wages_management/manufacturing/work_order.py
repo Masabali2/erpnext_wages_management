@@ -7,6 +7,7 @@ from erpnext.manufacturing.doctype.work_order.work_order import (
 )
 
 from erpnext_wages_management.services.wage_configuration import (
+    build_wage_components,
     get_direct_wage_expense_account,
     get_wage_configuration,
 )
@@ -18,11 +19,13 @@ def capture_bom_wage_configuration(doc):
 
     Configuration precedence:
     1. Direct BOM wage configuration.
-    2. Legacy BOM component configuration.
-    3. Workstation configuration when BOM configuration is disabled.
+    2. Workstation component-based wage configuration.
 
     Direct wages capture the rate, optional Labour Component, component
     name, and resolved company expense account.
+
+    Workstation component wages capture each component's operating
+    component, wage rate, and resolved company-specific expense account.
 
     Captured settings are not silently refreshed when the BOM is changed.
     """
@@ -46,7 +49,7 @@ def capture_bom_wage_configuration(doc):
                 "use_direct_bom_wage_cost",
                 "bom_wage_rate",
                 "bom_wage_component",
-                "use_bom_labour_wage_configuration",
+                "workstation",
             ],
             as_dict=True,
         )
@@ -75,16 +78,6 @@ def capture_bom_wage_configuration(doc):
             )
 
         use_direct = bool(source.use_direct_bom_wage_cost)
-        use_legacy = bool(source.use_bom_labour_wage_configuration)
-
-        if use_direct and use_legacy:
-            frappe.throw(
-                _(
-                    "BOM Operation {0} has both Direct Wage Cost and "
-                    "legacy Labour Components enabled. Configure only "
-                    "one method."
-                ).format(frappe.bold(bom_operation))
-            )
 
         components = []
         configuration_type = "Disabled"
@@ -131,40 +124,45 @@ def capture_bom_wage_configuration(doc):
 
             configuration_type = "Direct"
 
-        elif use_legacy:
-            components = frappe.get_all(
-                "Work Order Operation Wage Component",
-                filters={
-                    "parent": bom_operation,
-                    "parenttype": "BOM Operation",
-                    "parentfield": "bom_labour_wage_components",
-                },
-                fields=[
-                    "operating_component",
-                    "wage_rate",
-                ],
-                order_by="idx",
-            )
+        else:
+            # Capture Workstation component-based wage configuration.
+            workstation = source.workstation or operation.workstation
 
-            if not components:
-                frappe.throw(
-                    _(
-                        "BOM Operation {0} has legacy Labour Components "
-                        "enabled but contains no components."
-                    ).format(frappe.bold(bom_operation))
+            if workstation:
+                workstation_doc = frappe.get_doc("Workstation", workstation)
+                source_components = workstation_doc.get(
+                    "labour_wage_components"
+                ) or []
+
+                components = build_wage_components(
+                    source_components,
+                    company=doc.company,
                 )
 
-            configuration_type = "Components"
+                # Snapshot each component's name so that later changes to
+                # the original component's name do not alter this Work Order.
+                for component in components:
+                    component_name = frappe.db.get_value(
+                        "Workstation Operating Component",
+                        component.get("operating_component"),
+                        "component_name",
+                    )
+                    component["component_name"] = component_name or ""
 
-        # Replace the legacy component snapshot with the captured rows.
+                if components:
+                    configuration_type = "Workstation"
+
+        # Replace the component snapshot with the captured rows.
         operation.set("bom_labour_wage_components", [])
 
         for component in components:
             operation.append(
                 "bom_labour_wage_components",
                 {
-                    "operating_component": component.operating_component,
-                    "wage_rate": component.wage_rate,
+                    "operating_component": component.get("operating_component"),
+                    "component_name": component.get("component_name"),
+                    "wage_rate": component.get("wage_rate"),
+                    "expense_account": component.get("expense_account"),
                 },
             )
 
@@ -177,7 +175,7 @@ def capture_bom_wage_configuration(doc):
         operation.bom_direct_expense_account = direct_expense_account
 
         operation.bom_wage_configuration_enabled = (
-            1 if configuration_type in ("Direct", "Components") else 0
+            1 if configuration_type in ("Direct", "Workstation") else 0
         )
 
         operation.bom_wage_configuration_captured = 1
