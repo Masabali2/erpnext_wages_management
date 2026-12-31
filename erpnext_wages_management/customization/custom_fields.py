@@ -64,20 +64,20 @@ WAGE_CUSTOM_FIELDS = {
     "BOM Operation": [
         {
             "fieldname": "bom_labour_wage_section",
-            "label": "Direct Wage Cost",
+            "label": "Wage Cost",
             "fieldtype": "Section Break",
             "insert_after": "base_operating_cost",
         },
         {
             "fieldname": "use_direct_bom_wage_cost",
-            "label": "Use Direct Wage Cost",
+            "label": "Use Wage cost",
             "fieldtype": "Check",
             "default": "0",
             "insert_after": "bom_labour_wage_section",
         },
         {
             "fieldname": "bom_wage_rate",
-            "label": "BOM Wage Rate Per Piece",
+            "label": "Wage Rate Per Piece",
             "fieldtype": "Currency",
             "depends_on": "eval:doc.use_direct_bom_wage_cost",
             "insert_after": "use_direct_bom_wage_cost",
