@@ -259,6 +259,53 @@ class TestJobCardWageCapture(unittest.TestCase):
     @patch(
         "erpnext_wages_management.manufacturing.job_card.get_wage_configuration"
     )
+    def test_capture_passes_work_order_parent_document(self, mock_get_config):
+        """Job Card must read captured Work Order configuration from the
+        parent-level snapshot table, not from live Workstation defaults."""
+
+        mock_get_config.return_value = {
+            "enabled": True,
+            "wage_type": "Direct",
+            "direct_wage_rate": 70,
+            "operating_component": "Stitching",
+            "component_name": "Stitching Wages",
+            "expense_account": "Wages Payable - B",
+            "components": [],
+            "source": "Work Order Operation",
+            "source_document": "WO-OP-001",
+        }
+
+        doc = FakeDoc(
+            wage_configuration_captured=0,
+            workstation="Cutting Machine",
+            company="Brimrix",
+            work_order="WO-001",
+            operation="Cutting",
+            operation_id="WO-OP-001",
+            wage_component_snapshot=[],
+        )
+
+        work_order_doc = FakeDoc(
+            name="WO-001",
+            company="Brimrix",
+        )
+
+        with patch(
+            "erpnext_wages_management.manufacturing.job_card.frappe.get_doc",
+            return_value=work_order_doc,
+        ):
+            capture_wage_configuration(doc)
+
+        mock_get_config.assert_called_once_with(
+            workstation="Cutting Machine",
+            work_order_operation="WO-OP-001",
+            company="Brimrix",
+            work_order_doc=work_order_doc,
+        )
+
+    @patch(
+        "erpnext_wages_management.manufacturing.job_card.get_wage_configuration"
+    )
     def test_disabled_configuration_is_captured(self, mock_get_config):
         mock_get_config.return_value = {
             "enabled": False,

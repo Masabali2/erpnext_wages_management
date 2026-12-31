@@ -1,0 +1,1 @@
+erpnext_wages_management.patches.delete_nested_wage_tables

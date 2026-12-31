@@ -27,12 +27,6 @@ doc_events = {
     "Workstation Type": {
         "validate": "erpnext_wages_management.manufacturing.workstation.calculate_net_wages_cost",
     },
-    "Work Order Operation": {
-        "validate": "erpnext_wages_management.manufacturing.work_order_operation.validate_wage_configuration",
-    },
-    "BOM Operation": {
-        "validate": "erpnext_wages_management.manufacturing.bom_operation.validate_wage_configuration",
-    },
     "BOM": {
         "validate": "erpnext_wages_management.manufacturing.bom.calculate_bom_wages",
     },

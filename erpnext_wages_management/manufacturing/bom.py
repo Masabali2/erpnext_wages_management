@@ -1,8 +1,27 @@
+import frappe
+from frappe import _
 from frappe.utils import flt
 
 from erpnext_wages_management.services.wage_configuration import (
     get_wage_configuration,
 )
+
+
+def validate_bom_operation_wage_configuration(bom_doc, operation):
+    """Validate direct BOM Operation wage configuration (run from BOM parent)."""
+
+    use_direct = bool(operation.get("use_direct_bom_wage_cost"))
+
+    if use_direct:
+        wage_rate = flt(operation.get("bom_wage_rate"))
+
+        if wage_rate <= 0:
+            frappe.throw(
+                _(
+                    "BOM Operation {0}: BOM Wage Rate Per Piece must be "
+                    "greater than zero when Direct Wage Cost is enabled."
+                ).format(frappe.bold(operation.operation))
+            )
 
 
 def get_bom_operation_wage_quantity(doc, operation):
@@ -23,6 +42,7 @@ def calculate_bom_wages(doc, method=None):
     total_planned_wages = 0
 
     for operation in doc.get("operations") or []:
+        validate_bom_operation_wage_configuration(doc, operation)
 
         # Method 1: Direct per-piece wage configured on this BOM Operation.
         if operation.get("use_direct_bom_wage_cost"):

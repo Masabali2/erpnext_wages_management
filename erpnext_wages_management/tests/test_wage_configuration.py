@@ -92,6 +92,30 @@ class TestWageConfiguration(unittest.TestCase):
 
         mock_get_value.side_effect = get_value
 
+    def make_operation(self, name="WO-OP-001", workstation="Cutting Machine",
+                       captured=0, configuration_type="Disabled",
+                       bom_operation="BOM-OP-001", **overrides):
+        operation = FakeDoc(
+            name=name,
+            workstation=workstation,
+            bom_wage_configuration_captured=captured,
+            bom_wage_configuration_type=configuration_type,
+            bom_operation=bom_operation,
+            bom_wage_configuration_enabled=1 if captured and configuration_type in ("Direct", "Workstation") else 0,
+        )
+        operation.__dict__.update(overrides)
+        return operation
+
+    def make_work_order_doc(self, operation, overrides=None, snapshot=None):
+        work_order_doc = FakeDoc(
+            name="WO-001",
+            company="Brimrix",
+            operations=[operation],
+            operation_wage_overrides=list(overrides or []),
+            operation_wage_snapshot=list(snapshot or []),
+        )
+        return work_order_doc
+
     @patch(
         "erpnext_wages_management.services.wage_configuration.frappe.db.get_value"
     )
@@ -103,22 +127,32 @@ class TestWageConfiguration(unittest.TestCase):
     ):
         self.configure_account_mock(mock_get_value)
 
-        operation = FakeDoc(
+        operation = self.make_operation(
             name="WO-OP-001",
             workstation="Cutting Machine",
-            override_workstation_wage_settings=1,
-            operation_labour_components=[
-                FakeDoc(operating_component="Cutting Labour", wage_rate=15),
-                FakeDoc(operating_component="Quality Inspection", wage_rate=10),
+        )
+
+        work_order_doc = self.make_work_order_doc(
+            operation,
+            overrides=[
+                FakeDoc(
+                    work_order_operation="WO-OP-001",
+                    operating_component="Cutting Labour",
+                    wage_rate=15,
+                ),
+                FakeDoc(
+                    work_order_operation="WO-OP-001",
+                    operating_component="Quality Inspection",
+                    wage_rate=10,
+                ),
             ],
         )
 
-        mock_get_doc.return_value = operation
-
         result = get_wage_configuration(
             workstation="Cutting Machine",
-            work_order_operation="WO-OP-001",
+            work_order_operation=operation,
             company="Brimrix",
+            work_order_doc=work_order_doc,
         )
 
         self.assertTrue(result["enabled"])
@@ -135,43 +169,7 @@ class TestWageConfiguration(unittest.TestCase):
             "Quality Inspection Expense - B",
         )
 
-    @patch(
-        "erpnext_wages_management.services.wage_configuration.frappe.db.get_value"
-    )
-    @patch(
-        "erpnext_wages_management.services.wage_configuration.frappe.get_doc"
-    )
-    def test_disabled_operation_override_uses_workstation(
-        self, mock_get_doc, mock_get_value
-    ):
-        self.configure_account_mock(mock_get_value)
-
-        operation = FakeDoc(
-            name="WO-OP-001",
-            workstation="Cutting Machine",
-            override_workstation_wage_settings=0,
-            operation_labour_components=[],
-        )
-
-        workstation = FakeDoc(
-            name="Cutting Machine",
-            labour_wage_components=[
-                FakeDoc(operating_component="Stitching Labour", wage_rate=35),
-                FakeDoc(operating_component="Cutting Labour", wage_rate=15),
-            ],
-        )
-
-        mock_get_doc.side_effect = [operation, workstation]
-
-        result = get_wage_configuration(
-            workstation="Cutting Machine",
-            work_order_operation="WO-OP-001",
-            company="Brimrix",
-        )
-
-        self.assertTrue(result["enabled"])
-        self.assertEqual(result["source"], "Workstation")
-        self.assertEqual(len(result["components"]), 2)
+        mock_get_doc.assert_not_called()
 
     @patch(
         "erpnext_wages_management.services.wage_configuration.frappe.db.get_value"
@@ -179,39 +177,47 @@ class TestWageConfiguration(unittest.TestCase):
     @patch(
         "erpnext_wages_management.services.wage_configuration.frappe.get_doc"
     )
-    def test_different_workstation_override_is_ignored(
+    def test_operation_override_applies_regardless_of_workstation(
         self, mock_get_doc, mock_get_value
     ):
+        """A Work Order Operation override replaces the inherited configuration
+        even when the operation's workstation differs from the requested
+        workstation. The override is bound to the operation, not the workstation."""
+
         self.configure_account_mock(mock_get_value)
 
-        operation = FakeDoc(
+        operation = self.make_operation(
             name="WO-OP-001",
             workstation="Stitching Machine",
-            override_workstation_wage_settings=1,
-            operation_labour_components=[
-                FakeDoc(operating_component="Stitching Labour", wage_rate=50),
-            ],
         )
 
-        workstation = FakeDoc(
-            name="Cutting Machine",
-            labour_wage_components=[
-                FakeDoc(operating_component="Cutting Labour", wage_rate=15),
+        work_order_doc = self.make_work_order_doc(
+            operation,
+            overrides=[
+                FakeDoc(
+                    work_order_operation="WO-OP-001",
+                    operating_component="Stitching Labour",
+                    wage_rate=50,
+                ),
             ],
         )
-
-        mock_get_doc.side_effect = [operation, workstation]
 
         result = get_wage_configuration(
             workstation="Cutting Machine",
-            work_order_operation="WO-OP-001",
+            work_order_operation=operation,
             company="Brimrix",
+            work_order_doc=work_order_doc,
         )
 
-        self.assertEqual(result["source"], "Workstation")
+        # The override takes priority regardless of workstation mismatch.
+        self.assertTrue(result["enabled"])
+        self.assertEqual(result["source"], "Work Order Operation")
+        self.assertEqual(result["source_document"], "WO-OP-001")
+        self.assertEqual(len(result["components"]), 1)
+        self.assertEqual(result["components"][0]["wage_rate"], 50)
         self.assertEqual(
             result["components"][0]["operating_component"],
-            "Cutting Labour",
+            "Stitching Labour",
         )
 
     @patch(
@@ -253,23 +259,37 @@ class TestWageConfiguration(unittest.TestCase):
         mock_get_doc.assert_not_called()
 
     @patch(
+        "erpnext_wages_management.services.wage_configuration.frappe.db.get_value"
+    )
+    @patch(
         "erpnext_wages_management.services.wage_configuration.frappe.get_doc"
     )
-    def test_captured_bom_configuration_takes_priority(self, mock_get_doc):
+    def test_captured_bom_configuration_takes_priority(
+        self, mock_get_doc, mock_get_value
+    ):
+        self.configure_account_mock(mock_get_value)
 
-        operation = FakeDoc(
+        operation = self.make_operation(
             name="WO-OP-001",
             workstation="Cutting Machine",
-            override_workstation_wage_settings=0,
-            bom_wage_configuration_captured=1,
-            bom_wage_configuration_enabled=1,
-            bom_wage_configuration_type="Components",
+            captured=1,
+            configuration_type="Components",
             bom_operation="BOM-OP-001",
-            bom_labour_wage_components=[
+        )
+
+        work_order_doc = self.make_work_order_doc(
+            operation,
+            snapshot=[
                 FakeDoc(
+                    work_order_operation="WO-OP-001",
+                    bom_operation="BOM-OP-001",
+                    wage_type="Component",
                     operating_component="BOM Cutting Labour",
+                    component_name="BOM Cutting Labour",
                     wage_rate=25,
                     expense_account="BOM Cutting Expense - B",
+                    configuration_source="BOM Operation",
+                    source_document="BOM-OP-001",
                 ),
             ],
         )
@@ -277,6 +297,8 @@ class TestWageConfiguration(unittest.TestCase):
         result = get_wage_configuration(
             workstation="Cutting Machine",
             work_order_operation=operation,
+            company="Brimrix",
+            work_order_doc=work_order_doc,
         )
 
         self.assertTrue(result["enabled"])
@@ -294,15 +316,17 @@ class TestWageConfiguration(unittest.TestCase):
     ):
         """Captured Disabled must NOT fall through to live Workstation defaults."""
 
-        operation = FakeDoc(
+        operation = self.make_operation(
             name="WO-OP-001",
             workstation="Cutting Machine",
-            override_workstation_wage_settings=0,
-            bom_wage_configuration_captured=1,
-            bom_wage_configuration_enabled=0,
-            bom_wage_configuration_type="Disabled",
-            bom_operation="BOM-OP-001",
-            bom_labour_wage_components=[],
+            captured=1,
+            configuration_type="Disabled",
+            bom_operation=None,
+        )
+
+        work_order_doc = self.make_work_order_doc(
+            operation,
+            snapshot=[],
         )
 
         workstation = FakeDoc(
@@ -320,6 +344,8 @@ class TestWageConfiguration(unittest.TestCase):
         result = get_wage_configuration(
             workstation="Cutting Machine",
             work_order_operation=operation,
+            company="Brimrix",
+            work_order_doc=work_order_doc,
         )
 
         self.assertFalse(result["enabled"])
@@ -333,51 +359,68 @@ class TestWageConfiguration(unittest.TestCase):
         self, mock_get_doc
     ):
 
-        operation = FakeDoc(
+        operation = self.make_operation(
             name="WO-OP-001",
             workstation="Cutting Machine",
-            override_workstation_wage_settings=0,
-            bom_wage_configuration_captured=1,
-            bom_wage_configuration_enabled=1,
-            bom_wage_configuration_type="Components",
+            captured=1,
+            configuration_type="Components",
             bom_operation="BOM-OP-001",
-            bom_labour_wage_components=[],
+        )
+
+        work_order_doc = self.make_work_order_doc(
+            operation,
+            snapshot=[],
         )
 
         with self.assertRaises(ValueError):
             get_wage_configuration(
                 workstation="Cutting Machine",
                 work_order_operation=operation,
+                company="Brimrix",
+                work_order_doc=work_order_doc,
             )
 
         mock_get_doc.assert_not_called()
 
     @patch(
+        "erpnext_wages_management.services.wage_configuration.frappe.db.get_value"
+    )
+    @patch(
         "erpnext_wages_management.services.wage_configuration.frappe.get_doc"
     )
     def test_operation_override_takes_priority_over_bom(
-        self, mock_get_doc
+        self, mock_get_doc, mock_get_value
     ):
+        self.configure_account_mock(mock_get_value)
 
-        operation = FakeDoc(
+        operation = self.make_operation(
             name="WO-OP-001",
             workstation="Cutting Machine",
-            override_workstation_wage_settings=1,
-            operation_labour_components=[
+            captured=0,  # Uncaptured: override takes priority over inherited BOM config
+            configuration_type="Components",
+            bom_operation="BOM-OP-001",
+        )
+
+        work_order_doc = self.make_work_order_doc(
+            operation,
+            overrides=[
                 FakeDoc(
+                    work_order_operation="WO-OP-001",
                     operating_component="Operation Override Labour",
                     wage_rate=40,
-                    expense_account="Override Expense - B",
                 ),
             ],
-            bom_wage_configuration_captured=1,
-            bom_wage_configuration_enabled=1,
-            bom_wage_configuration_type="Components",
-            bom_operation="BOM-OP-001",
-            bom_labour_wage_components=[
+            snapshot=[
                 FakeDoc(
+                    work_order_operation="WO-OP-001",
+                    bom_operation="BOM-OP-001",
+                    wage_type="Component",
                     operating_component="BOM Cutting Labour",
+                    component_name="BOM Cutting Labour",
                     wage_rate=25,
+                    expense_account="BOM Cutting Expense - B",
+                    configuration_source="BOM Operation",
+                    source_document="BOM-OP-001",
                 ),
             ],
         )
@@ -385,6 +428,8 @@ class TestWageConfiguration(unittest.TestCase):
         result = get_wage_configuration(
             workstation="Cutting Machine",
             work_order_operation=operation,
+            company="Brimrix",
+            work_order_doc=work_order_doc,
         )
 
         self.assertEqual(result["source"], "Work Order Operation")
@@ -507,24 +552,36 @@ class TestWageConfiguration(unittest.TestCase):
     def test_direct_bom_wage_does_not_combine_workstation_components(
         self, mock_get_doc
     ):
-        operation = FakeDoc(
+        operation = self.make_operation(
             name="WO-OP-DIRECT",
             workstation="Stitching Machine",
-            override_workstation_wage_settings=0,
-            bom_wage_configuration_captured=1,
-            bom_wage_configuration_type="Direct",
-            bom_wage_configuration_enabled=1,
-            bom_direct_wage_rate=70,
-            bom_direct_wage_component=None,
-            bom_direct_component_name="Direct BOM Wage",
-            bom_direct_expense_account="General Expense - B",
+            captured=1,
+            configuration_type="Direct",
             bom_operation="BOM-OP-001",
+        )
+
+        work_order_doc = self.make_work_order_doc(
+            operation,
+            snapshot=[
+                FakeDoc(
+                    work_order_operation="WO-OP-DIRECT",
+                    bom_operation="BOM-OP-001",
+                    wage_type="Direct",
+                    operating_component=None,
+                    component_name="Direct BOM Wage",
+                    wage_rate=70,
+                    expense_account="General Expense - B",
+                    configuration_source="BOM Operation",
+                    source_document="BOM-OP-001",
+                ),
+            ],
         )
 
         result = get_wage_configuration(
             workstation="Stitching Machine",
             work_order_operation=operation,
             company="Brimrix",
+            work_order_doc=work_order_doc,
         )
 
         self.assertTrue(result["enabled"])
@@ -696,6 +753,341 @@ class TestCapturedExpenseAccountValidation(unittest.TestCase):
 
             self.assertEqual(len(result), 1)
             self.assertTrue(result[0]["expense_account"])
+
+
+# ---------------------------------------------------------
+# Work Order Operation captured configuration tests
+# ---------------------------------------------------------
+
+class TestWorkOrderOperationConfiguration(unittest.TestCase):
+
+    def make_operation(self, name="WO-OP-001", workstation="Cutting Machine",
+                       captured=1, configuration_type="Work Order Operation",
+                       bom_operation=None, **overrides):
+        operation = FakeDoc(
+            name=name,
+            workstation=workstation,
+            bom_wage_configuration_captured=captured,
+            bom_wage_configuration_type=configuration_type,
+            bom_operation=bom_operation,
+            bom_wage_configuration_enabled=1,
+        )
+        operation.__dict__.update(overrides)
+        return operation
+
+    def make_work_order_doc(self, operation, overrides=None, snapshot=None):
+        work_order_doc = FakeDoc(
+            name="WO-001",
+            company="Brimrix",
+            operations=[operation],
+            operation_wage_overrides=list(overrides or []),
+            operation_wage_snapshot=list(snapshot or []),
+        )
+        return work_order_doc
+
+    @patch(
+        "erpnext_wages_management.services.wage_configuration.frappe.db.get_value"
+    )
+    def test_resolves_captured_override_from_snapshot_rows(
+        self, mock_get_value
+    ):
+        """A captured Work Order Operation configuration resolves from
+        its snapshot rows using captured expense accounts."""
+
+        def get_value(doctype, name, fieldname=None, **kwargs):
+            if doctype == "Account":
+                return SimpleNamespace(
+                    company="Brimrix", is_group=0, root_type="Expense",
+                )
+            return None
+
+        mock_get_value.side_effect = get_value
+
+        operation = self.make_operation(
+            name="WO-OP-001",
+            workstation="Cutting Machine",
+            configuration_type="Work Order Operation",
+            bom_operation=None,
+        )
+
+        work_order_doc = self.make_work_order_doc(
+            operation,
+            snapshot=[
+                FakeDoc(
+                    work_order_operation="WO-OP-001",
+                    bom_operation=None,
+                    wage_type="Component",
+                    operating_component="Stitching Labour",
+                    component_name="Stitching Labour",
+                    wage_rate=35,
+                    expense_account="Stitching Expense - B",
+                    configuration_source="Work Order Operation",
+                    source_document="WO-OP-001",
+                ),
+            ],
+        )
+
+        result = get_wage_configuration(
+            workstation="Cutting Machine",
+            work_order_operation=operation,
+            company="Brimrix",
+            work_order_doc=work_order_doc,
+        )
+
+        self.assertTrue(result["enabled"])
+        self.assertEqual(result["source"], "Work Order Operation")
+        self.assertEqual(result["source_document"], "WO-OP-001")
+        self.assertEqual(len(result["components"]), 1)
+        self.assertEqual(result["components"][0]["wage_rate"], 35)
+        self.assertEqual(
+            result["components"][0]["expense_account"],
+            "Stitching Expense - B",
+        )
+
+    @patch(
+        "erpnext_wages_management.services.wage_configuration.frappe.db.get_value"
+    )
+    def test_captured_override_rejects_missing_snapshot_rows(
+        self, mock_get_value
+    ):
+        """A captured Work Order Operation configuration with no snapshot
+        rows raises a validation error."""
+
+        mock_get_value.return_value = None
+
+        operation = self.make_operation(
+            name="WO-OP-001",
+            workstation="Cutting Machine",
+            configuration_type="Work Order Operation",
+            bom_operation=None,
+        )
+
+        work_order_doc = self.make_work_order_doc(
+            operation,
+            snapshot=[],
+        )
+
+        with self.assertRaisesRegex(
+            ValueError, "captured component list is empty"
+        ):
+            get_wage_configuration(
+                workstation="Cutting Machine",
+                work_order_operation=operation,
+                company="Brimrix",
+                work_order_doc=work_order_doc,
+            )
+
+    @patch(
+        "erpnext_wages_management.services.wage_configuration.frappe.db.get_value"
+    )
+    def test_captured_override_rejects_duplicate_components(
+        self, mock_get_value
+    ):
+        def get_value(doctype, name, fieldname=None, **kwargs):
+            if doctype == "Account":
+                return SimpleNamespace(
+                    company="Brimrix", is_group=0, root_type="Expense",
+                )
+            return None
+
+        mock_get_value.side_effect = get_value
+
+        operation = self.make_operation(
+            name="WO-OP-001",
+            configuration_type="Work Order Operation",
+            bom_operation=None,
+        )
+
+        work_order_doc = self.make_work_order_doc(
+            operation,
+            snapshot=[
+                FakeDoc(
+                    work_order_operation="WO-OP-001",
+                    bom_operation=None,
+                    wage_type="Component",
+                    operating_component="Stitching Labour",
+                    component_name="Stitching Labour",
+                    wage_rate=35,
+                    expense_account="Stitching Expense - B",
+                    configuration_source="Work Order Operation",
+                    source_document="WO-OP-001",
+                ),
+                FakeDoc(
+                    work_order_operation="WO-OP-001",
+                    bom_operation=None,
+                    wage_type="Component",
+                    operating_component="Stitching Labour",
+                    component_name="Stitching Labour",
+                    wage_rate=40,
+                    expense_account="Stitching Expense - B",
+                    configuration_source="Work Order Operation",
+                    source_document="WO-OP-001",
+                ),  # Duplicate
+            ],
+        )
+
+        with self.assertRaisesRegex(
+            ValueError, "duplicate captured"
+        ):
+            get_wage_configuration(
+                workstation="Cutting Machine",
+                work_order_operation=operation,
+                company="Brimrix",
+                work_order_doc=work_order_doc,
+            )
+
+    @patch(
+        "erpnext_wages_management.services.wage_configuration.frappe.db.get_value"
+    )
+    def test_captured_override_rejects_missing_expense_account(
+        self, mock_get_value
+    ):
+        mock_get_value.return_value = None
+
+        operation = self.make_operation(
+            name="WO-OP-001",
+            configuration_type="Work Order Operation",
+            bom_operation=None,
+        )
+
+        work_order_doc = self.make_work_order_doc(
+            operation,
+            snapshot=[
+                FakeDoc(
+                    work_order_operation="WO-OP-001",
+                    bom_operation=None,
+                    wage_type="Component",
+                    operating_component="Stitching Labour",
+                    component_name="Stitching Labour",
+                    wage_rate=35,
+                    # Missing expense_account
+                    configuration_source="Work Order Operation",
+                    source_document="WO-OP-001",
+                ),
+            ],
+        )
+
+        with self.assertRaisesRegex(
+            ValueError, "missing a captured Expense Account"
+        ):
+            get_wage_configuration(
+                workstation="Cutting Machine",
+                work_order_operation=operation,
+                company="Brimrix",
+                work_order_doc=work_order_doc,
+            )
+
+
+# ---------------------------------------------------------
+# Direct configuration validation tests
+# ---------------------------------------------------------
+
+class TestDirectConfigurationValidation(unittest.TestCase):
+
+    def make_operation(self, name="WO-OP-001", workstation="Cutting Machine",
+                       captured=1, configuration_type="Direct",
+                       bom_operation="BOM-OP-001", **overrides):
+        operation = FakeDoc(
+            name=name,
+            workstation=workstation,
+            bom_wage_configuration_captured=captured,
+            bom_wage_configuration_type=configuration_type,
+            bom_operation=bom_operation,
+            bom_wage_configuration_enabled=1,
+        )
+        operation.__dict__.update(overrides)
+        return operation
+
+    def make_work_order_doc(self, operation, overrides=None, snapshot=None):
+        work_order_doc = FakeDoc(
+            name="WO-001",
+            company="Brimrix",
+            operations=[operation],
+            operation_wage_overrides=list(overrides or []),
+            operation_wage_snapshot=list(snapshot or []),
+        )
+        return work_order_doc
+
+    @patch(
+        "erpnext_wages_management.services.wage_configuration.frappe.db.get_value"
+    )
+    def test_direct_rejects_zero_direct_rows(self, mock_get_value):
+        """A captured Direct configuration with zero Direct snapshot rows
+        raises a validation error."""
+
+        mock_get_value.return_value = None
+
+        operation = self.make_operation(
+            name="WO-OP-001",
+            configuration_type="Direct",
+        )
+
+        work_order_doc = self.make_work_order_doc(
+            operation,
+            snapshot=[],  # No Direct rows
+        )
+
+        with self.assertRaisesRegex(
+            ValueError, "snapshot is missing"
+        ):
+            get_wage_configuration(
+                workstation="Cutting Machine",
+                work_order_operation=operation,
+                company="Brimrix",
+                work_order_doc=work_order_doc,
+            )
+
+    @patch(
+        "erpnext_wages_management.services.wage_configuration.frappe.db.get_value"
+    )
+    def test_direct_rejects_multiple_direct_rows(self, mock_get_value):
+        """A captured Direct configuration with multiple Direct snapshot
+        rows raises a validation error."""
+
+        mock_get_value.return_value = None
+
+        operation = self.make_operation(
+            name="WO-OP-001",
+            configuration_type="Direct",
+        )
+
+        work_order_doc = self.make_work_order_doc(
+            operation,
+            snapshot=[
+                FakeDoc(
+                    work_order_operation="WO-OP-001",
+                    bom_operation="BOM-OP-001",
+                    wage_type="Direct",
+                    operating_component=None,
+                    component_name="Direct BOM Wage 1",
+                    wage_rate=70,
+                    expense_account="General Expense - B",
+                    configuration_source="BOM Operation",
+                    source_document="BOM-OP-001",
+                ),
+                FakeDoc(
+                    work_order_operation="WO-OP-001",
+                    bom_operation="BOM-OP-001",
+                    wage_type="Direct",
+                    operating_component=None,
+                    component_name="Direct BOM Wage 2",
+                    wage_rate=80,
+                    expense_account="General Expense - B",
+                    configuration_source="BOM Operation",
+                    source_document="BOM-OP-001",
+                ),  # Multiple Direct rows
+            ],
+        )
+
+        with self.assertRaisesRegex(
+            ValueError, "multiple captured Direct"
+        ):
+            get_wage_configuration(
+                workstation="Cutting Machine",
+                work_order_operation=operation,
+                company="Brimrix",
+                work_order_doc=work_order_doc,
+            )
 
 
 if __name__ == "__main__":

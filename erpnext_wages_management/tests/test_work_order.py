@@ -49,7 +49,6 @@ except ModuleNotFoundError:
     frappe.__path__ = []
     sys.modules["frappe"] = frappe
 
-
 frappe._ = lambda message: message
 frappe.bold = lambda value: value
 frappe.throw = lambda message: (_ for _ in ()).throw(
@@ -110,6 +109,9 @@ class FakeDoc:
     def is_new(self):
         return False
 
+    def get_doc_before_save(self):
+        return getattr(self, "_doc_before_save", None)
+
 
 def make_operation(
     bom_operation="BOM-OP-001",
@@ -125,7 +127,8 @@ def make_operation(
         workstation="Cutting Machine",
         bom_wage_configuration_captured=captured,
         bom_wage_configuration_enabled=0,
-        bom_labour_wage_components=[],
+        operation_wage_overrides=[],
+        operation_wage_snapshot=[],
     )
 
 
@@ -177,6 +180,8 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
             bom_no="BOM-001",
             company="Brimrix",
             operations=[operation],
+            operation_wage_overrides=[],
+            operation_wage_snapshot=[],
         )
 
         capture_bom_wage_configuration(doc)
@@ -194,31 +199,35 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
             1,
         )
         self.assertEqual(
-            len(operation.bom_labour_wage_components),
+            len(doc.operation_wage_snapshot),
             2,
         )
         self.assertEqual(
-            operation.bom_labour_wage_components[0].operating_component,
+            doc.operation_wage_snapshot[0].operating_component,
             "Stitching",
         )
         self.assertEqual(
-            operation.bom_labour_wage_components[0].wage_rate,
+            doc.operation_wage_snapshot[0].wage_rate,
             20,
         )
         self.assertEqual(
-            operation.bom_labour_wage_components[0].expense_account,
+            doc.operation_wage_snapshot[0].expense_account,
             "Stitching Expense - B",
         )
         self.assertEqual(
-            operation.bom_labour_wage_components[1].operating_component,
+            doc.operation_wage_snapshot[0].work_order_operation,
+            operation.name,
+        )
+        self.assertEqual(
+            doc.operation_wage_snapshot[1].operating_component,
             "Cutting",
         )
         self.assertEqual(
-            operation.bom_labour_wage_components[1].wage_rate,
+            doc.operation_wage_snapshot[1].wage_rate,
             15,
         )
         self.assertEqual(
-            operation.bom_labour_wage_components[1].expense_account,
+            doc.operation_wage_snapshot[1].expense_account,
             "Cutting Expense - B",
         )
 
@@ -256,6 +265,8 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
             bom_no="BOM-001",
             company="Brimrix",
             operations=[operation],
+            operation_wage_overrides=[],
+            operation_wage_snapshot=[],
         )
 
         capture_bom_wage_configuration(doc)
@@ -273,7 +284,7 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
             0,
         )
         self.assertEqual(
-            operation.bom_labour_wage_components,
+            doc.operation_wage_snapshot,
             [],
         )
 
@@ -309,6 +320,8 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
             bom_no="BOM-001",
             company="Brimrix",
             operations=[operation],
+            operation_wage_overrides=[],
+            operation_wage_snapshot=[],
         )
 
         capture_bom_wage_configuration(doc)
@@ -347,32 +360,43 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
         operation = make_operation(captured=1)
         operation.bom_wage_configuration_type = "Workstation"
         operation.bom_wage_configuration_enabled = 1
-        operation.bom_labour_wage_components = [
-            SimpleNamespace(
-                operating_component="Original Labour",
-                wage_rate=25,
-                expense_account="Original Expense - B",
-            )
-        ]
 
         doc = FakeDoc(
             bom_no="BOM-001",
             company="Brimrix",
             operations=[operation],
+            operation_wage_overrides=[],
+            operation_wage_snapshot=[
+                SimpleNamespace(
+                    work_order_operation=operation.name,
+                    bom_operation="BOM-OP-001",
+                    wage_type="Component",
+                    operating_component="Original Labour",
+                    component_name="Original Labour",
+                    wage_rate=25,
+                    expense_account="Original Expense - B",
+                    configuration_source="Workstation",
+                    source_document="Cutting Machine",
+                )
+            ],
         )
 
         capture_bom_wage_configuration(doc)
 
         self.assertEqual(
-            operation.bom_labour_wage_components[0].operating_component,
+            len(doc.operation_wage_snapshot),
+            1,
+        )
+        self.assertEqual(
+            doc.operation_wage_snapshot[0].operating_component,
             "Original Labour",
         )
         self.assertEqual(
-            operation.bom_labour_wage_components[0].wage_rate,
+            doc.operation_wage_snapshot[0].wage_rate,
             25,
         )
         self.assertEqual(
-            operation.bom_labour_wage_components[0].expense_account,
+            doc.operation_wage_snapshot[0].expense_account,
             "Original Expense - B",
         )
 
@@ -448,18 +472,23 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
                 first_operation,
                 second_operation,
             ],
+            operation_wage_overrides=[],
+            operation_wage_snapshot=[],
         )
 
         capture_bom_wage_configuration(doc)
 
-        self.assertEqual(
-            first_operation.bom_labour_wage_components[0].wage_rate,
-            20,
-        )
-        self.assertEqual(
-            second_operation.bom_labour_wage_components[0].wage_rate,
-            35,
-        )
+        first_snapshot = [
+            row for row in doc.operation_wage_snapshot
+            if row.work_order_operation == first_operation.name
+        ]
+        second_snapshot = [
+            row for row in doc.operation_wage_snapshot
+            if row.work_order_operation == second_operation.name
+        ]
+
+        self.assertEqual(first_snapshot[0].wage_rate, 20)
+        self.assertEqual(second_snapshot[0].wage_rate, 35)
 
         self.assertEqual(mock_build.call_count, 2)
 
@@ -480,22 +509,6 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
     ):
         operation = make_operation()
 
-        mock_get_value.return_value = SimpleNamespace(
-            parent="BOM-001",
-            operation="Cutting",
-            use_direct_bom_wage_cost=0,
-            bom_wage_rate=0,
-            workstation="Cutting Machine",
-        )
-
-        mock_build.return_value = [
-            {
-                "operating_component": "Stitching",
-                "wage_rate": 20,
-                "expense_account": "Stitching Expense - B",
-            },
-        ]
-
         mock_get_value.side_effect = [
             SimpleNamespace(
                 parent="BOM-001",
@@ -507,16 +520,26 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
             "Stitching Component Name",
         ]
 
+        mock_build.return_value = [
+            {
+                "operating_component": "Stitching",
+                "wage_rate": 20,
+                "expense_account": "Stitching Expense - B",
+            },
+        ]
+
         doc = FakeDoc(
             bom_no="BOM-001",
             company="Brimrix",
             operations=[operation],
+            operation_wage_overrides=[],
+            operation_wage_snapshot=[],
         )
 
         capture_bom_wage_configuration(doc)
 
         self.assertEqual(
-            operation.bom_labour_wage_components[0].component_name,
+            doc.operation_wage_snapshot[0].component_name,
             "Stitching Component Name",
         )
 
@@ -538,25 +561,35 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
         operation = make_operation(captured=1)
         operation.bom_wage_configuration_type = "Workstation"
         operation.bom_wage_configuration_enabled = 1
-        operation.bom_labour_wage_components = [
-            SimpleNamespace(
-                operating_component="Stitching",
-                component_name="Original Stitching Name",
-                wage_rate=20,
-                expense_account="Stitching Expense - B",
-            )
-        ]
 
         doc = FakeDoc(
             bom_no="BOM-001",
             company="Brimrix",
             operations=[operation],
+            operation_wage_overrides=[],
+            operation_wage_snapshot=[
+                SimpleNamespace(
+                    work_order_operation=operation.name,
+                    bom_operation="BOM-OP-001",
+                    wage_type="Component",
+                    operating_component="Stitching",
+                    component_name="Original Stitching Name",
+                    wage_rate=20,
+                    expense_account="Stitching Expense - B",
+                    configuration_source="Workstation",
+                    source_document="Cutting Machine",
+                )
+            ],
         )
 
         capture_bom_wage_configuration(doc)
 
         self.assertEqual(
-            operation.bom_labour_wage_components[0].component_name,
+            len(doc.operation_wage_snapshot),
+            1,
+        )
+        self.assertEqual(
+            doc.operation_wage_snapshot[0].component_name,
             "Original Stitching Name",
         )
 
@@ -593,6 +626,8 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
             bom_no="BOM-001",
             company="Brimrix",
             operations=[operation],
+            operation_wage_overrides=[],
+            operation_wage_snapshot=[],
         )
 
         capture_bom_wage_configuration(doc)
@@ -616,7 +651,18 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
             operation.bom_direct_expense_account,
             "General Expense - B",
         )
-        self.assertEqual(operation.bom_labour_wage_components, [])
+
+        direct_snapshot = [
+            row for row in doc.operation_wage_snapshot
+            if row.wage_type == "Direct"
+        ]
+        self.assertEqual(len(direct_snapshot), 1)
+        self.assertEqual(direct_snapshot[0].wage_rate, 70)
+        self.assertEqual(
+            direct_snapshot[0].expense_account,
+            "General Expense - B",
+        )
+        self.assertEqual(direct_snapshot[0].work_order_operation, operation.name)
 
         mock_get_expense_account.assert_called_once_with(
             operating_component=None,
@@ -657,6 +703,8 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
             bom_no="BOM-001",
             company="Brimrix",
             operations=[operation],
+            operation_wage_overrides=[],
+            operation_wage_snapshot=[],
         )
 
         capture_bom_wage_configuration(doc)
@@ -678,7 +726,18 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
             operation.bom_direct_expense_account,
             "Stitching Expense - B",
         )
-        self.assertEqual(operation.bom_labour_wage_components, [])
+
+        direct_snapshot = [
+            row for row in doc.operation_wage_snapshot
+            if row.wage_type == "Direct"
+        ]
+        self.assertEqual(len(direct_snapshot), 1)
+        self.assertEqual(direct_snapshot[0].operating_component, "Stitching Labour")
+        self.assertEqual(
+            direct_snapshot[0].expense_account,
+            "Stitching Expense - B",
+        )
+        self.assertEqual(direct_snapshot[0].work_order_operation, operation.name)
 
         mock_get_expense_account.assert_called_once_with(
             operating_component="Stitching Labour",
@@ -725,6 +784,8 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
             bom_no="BOM-001",
             company="Brimrix",
             operations=[make_operation()],
+            operation_wage_overrides=[],
+            operation_wage_snapshot=[],
         )
 
         with self.assertRaisesRegex(
@@ -765,6 +826,8 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
             bom_no="BOM-001",
             company="Brimrix",
             operations=[make_operation()],
+            operation_wage_overrides=[],
+            operation_wage_snapshot=[],
         )
 
         with self.assertRaisesRegex(
@@ -808,6 +871,8 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
             bom_no="BOM-001",
             company="Brimrix",
             operations=[make_operation()],
+            operation_wage_overrides=[],
+            operation_wage_snapshot=[],
         )
 
         with self.assertRaisesRegex(
@@ -851,6 +916,8 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
             bom_no="BOM-001",
             company="Brimrix",
             operations=[make_operation()],
+            operation_wage_overrides=[],
+            operation_wage_snapshot=[],
         )
 
         with self.assertRaisesRegex(
@@ -885,6 +952,8 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
             bom_no="BOM-001",
             company="Brimrix",
             operations=[make_operation()],
+            operation_wage_overrides=[],
+            operation_wage_snapshot=[],
         )
 
         with self.assertRaisesRegex(
@@ -921,6 +990,8 @@ class TestWorkOrderBOMWageCapture(unittest.TestCase):
             bom_no="BOM-001",
             company="Brimrix",
             operations=[make_operation()],
+            operation_wage_overrides=[],
+            operation_wage_snapshot=[],
         )
 
         capture_bom_wage_configuration(doc)
@@ -977,6 +1048,8 @@ class TestWorkOrderWageCalculation(unittest.TestCase):
                 first_operation,
                 second_operation,
             ],
+            operation_wage_overrides=[],
+            operation_wage_snapshot=[],
         )
 
         with (
@@ -1041,9 +1114,50 @@ class TestWorkOrderWageCalculation(unittest.TestCase):
             bom_no="BOM-001",
             company="Brimrix",
             operations=[operation],
+            operation_wage_overrides=[],
+            operation_wage_snapshot=[
+                FakeDoc(
+                    work_order_operation="WO-OP-DIRECT",
+                    bom_operation="BOM-OP-001",
+                    wage_type="Direct",
+                    operating_component=None,
+                    component_name="Direct BOM Wage",
+                    wage_rate=70,
+                    expense_account="General Expense - B",
+                    configuration_source="BOM Operation",
+                    source_document="BOM-OP-001",
+                ),
+            ],
+        )
+
+        # Set up previous_doc with matching snapshots for immutability check
+        doc._doc_before_save = FakeDoc(
+            name="WO-001",
+            bom_no="BOM-001",
+            company="Brimrix",
+            operations=[operation],
+            operation_wage_overrides=[],
+            operation_wage_snapshot=[
+                FakeDoc(
+                    work_order_operation="WO-OP-DIRECT",
+                    bom_operation="BOM-OP-001",
+                    wage_type="Direct",
+                    operating_component=None,
+                    component_name="Direct BOM Wage",
+                    wage_rate=70,
+                    expense_account="General Expense - B",
+                    configuration_source="BOM Operation",
+                    source_document="BOM-OP-001",
+                ),
+            ],
         )
 
         with (
+            patch(
+                "erpnext_wages_management.manufacturing.work_order."
+                "frappe.db.get_value",
+                return_value=None,
+            ),
             patch(
                 "erpnext_wages_management.manufacturing.work_order."
                 "get_operation_target_qty",
@@ -1075,6 +1189,7 @@ class TestWorkOrderWageCalculation(unittest.TestCase):
             workstation="Cutting Machine",
             work_order_operation=operation,
             company="Brimrix",
+            work_order_doc=doc,
         )
 
     def test_actual_wages_sum_submitted_job_cards(self):
@@ -1118,6 +1233,177 @@ class TestWorkOrderWageCalculation(unittest.TestCase):
 
         self.assertEqual(result, 0)
         mock_sql.assert_not_called()
+
+
+# =========================================================
+# Override capture tests
+# =========================================================
+
+class TestOverrideCapture(unittest.TestCase):
+
+    @patch(
+        "erpnext_wages_management.manufacturing.work_order.frappe.db.get_value"
+    )
+    def test_override_capture_for_manual_operation_without_bom(
+        self, mock_get_value
+    ):
+        """A manual Work Order Operation without bom_operation can still
+        capture an explicit override configuration."""
+
+        def get_value(doctype, name, fieldname=None, **kwargs):
+            if doctype == "Workstation Operating Component":
+                return {
+                    "Stitching Labour": "Labour",
+                    "Cutting Labour": "Labour",
+                }.get(name)
+
+            if doctype == "Workstation Operating Component Account":
+                return f"{name} Expense - B" if isinstance(name, str) else None
+
+            if doctype == "Account":
+                return SimpleNamespace(
+                    company="Brimrix", is_group=0, root_type="Expense",
+                )
+
+            return None
+
+        mock_get_value.side_effect = get_value
+
+        operation = FakeDoc(
+            name="WO-OP-MANUAL",
+            bom_operation=None,  # Manual operation, no BOM reference
+            bom=None,
+            operation="Manual Work",
+            workstation="Cutting Machine",
+            bom_wage_configuration_captured=0,
+            bom_wage_configuration_enabled=0,
+            planned_wages_cost=0,
+        )
+
+        doc = FakeDoc(
+            name="WO-001",
+            bom_no="BOM-001",
+            company="Brimrix",
+            operations=[operation],
+            operation_wage_overrides=[
+                FakeDoc(
+                    work_order_operation="WO-OP-MANUAL",
+                    operating_component="Stitching Labour",
+                    component_name="Stitching Labour",
+                    wage_rate=35,
+                    expense_account="Stitching Expense - B",
+                ),
+            ],
+            operation_wage_snapshot=[],
+        )
+
+        capture_bom_wage_configuration(doc)
+
+        self.assertEqual(
+            operation.bom_wage_configuration_captured,
+            1,
+        )
+        self.assertEqual(
+            operation.bom_wage_configuration_type,
+            "Work Order Operation",
+        )
+        self.assertEqual(
+            operation.bom_wage_configuration_enabled,
+            1,
+        )
+
+        snapshot_rows = [
+            row for row in doc.operation_wage_snapshot
+            if row.work_order_operation == "WO-OP-MANUAL"
+        ]
+        self.assertEqual(len(snapshot_rows), 1)
+        self.assertEqual(snapshot_rows[0].wage_rate, 35)
+        self.assertEqual(
+            snapshot_rows[0].expense_account,
+            "Stitching Expense - B",
+        )
+        self.assertEqual(
+            snapshot_rows[0].configuration_source,
+            "Work Order Operation",
+        )
+        self.assertEqual(
+            snapshot_rows[0].source_document,
+            "WO-OP-MANUAL",
+        )
+
+    @patch(
+        "erpnext_wages_management.manufacturing.work_order.frappe.db.get_value"
+    )
+    def test_override_capture_one_row_per_component(
+        self, mock_get_value
+    ):
+        """An override with multiple components captures one snapshot
+        row per component."""
+
+        def get_value(doctype, name, fieldname=None, **kwargs):
+            if doctype == "Workstation Operating Component":
+                return {
+                    "Stitching Labour": "Labour",
+                    "Cutting Labour": "Labour",
+                }.get(name)
+
+            if doctype == "Workstation Operating Component Account":
+                return f"{name} Expense - B" if isinstance(name, str) else None
+
+            if doctype == "Account":
+                return SimpleNamespace(
+                    company="Brimrix", is_group=0, root_type="Expense",
+                )
+
+            return None
+
+        mock_get_value.side_effect = get_value
+
+        operation = FakeDoc(
+            name="WO-OP-MULTI",
+            bom_operation=None,
+            bom=None,
+            operation="Multi Component",
+            workstation="Cutting Machine",
+            bom_wage_configuration_captured=0,
+            bom_wage_configuration_enabled=0,
+            planned_wages_cost=0,
+        )
+
+        doc = FakeDoc(
+            name="WO-001",
+            bom_no="BOM-001",
+            company="Brimrix",
+            operations=[operation],
+            operation_wage_overrides=[
+                FakeDoc(
+                    work_order_operation="WO-OP-MULTI",
+                    operating_component="Stitching Labour",
+                    component_name="Stitching Labour",
+                    wage_rate=35,
+                    expense_account="Stitching Expense - B",
+                ),
+                FakeDoc(
+                    work_order_operation="WO-OP-MULTI",
+                    operating_component="Cutting Labour",
+                    component_name="Cutting Labour",
+                    wage_rate=20,
+                    expense_account="Cutting Expense - B",
+                ),
+            ],
+            operation_wage_snapshot=[],
+        )
+
+        capture_bom_wage_configuration(doc)
+
+        snapshot_rows = [
+            row for row in doc.operation_wage_snapshot
+            if row.work_order_operation == "WO-OP-MULTI"
+        ]
+        self.assertEqual(len(snapshot_rows), 2)
+
+        rates = sorted([row.wage_rate for row in snapshot_rows])
+        self.assertEqual(rates, [20, 35])
 
 
 if __name__ == "__main__":

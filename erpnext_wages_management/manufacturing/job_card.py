@@ -118,11 +118,19 @@ def capture_wage_configuration(doc, method=None):
     if doc.work_order and doc.operation and not doc.operation_id:
         return
 
-    configuration = get_wage_configuration(
+    work_order_doc = None
+    if doc.work_order:
+        work_order_doc = frappe.get_doc("Work Order", doc.work_order)
+
+    configuration_kwargs = dict(
         workstation=doc.workstation,
         work_order_operation=doc.operation_id,
         company=doc.company,
     )
+    if work_order_doc is not None:
+        configuration_kwargs["work_order_doc"] = work_order_doc
+
+    configuration = get_wage_configuration(**configuration_kwargs)
 
     if configuration.get("wage_type") == "Direct":
         append_direct_snapshot(doc, configuration)
