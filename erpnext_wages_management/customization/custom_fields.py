@@ -231,11 +231,25 @@ WAGE_CUSTOM_FIELDS = {
             "insert_after": "wage_cost_section",
         },
         {
+            "fieldname": "sub_assembly_planned_wages_cost",
+            "label": "Sub-Assembly Planned Wages Cost",
+            "fieldtype": "Currency",
+            "read_only": 1,
+            "insert_after": "planned_wages_cost",
+        },
+        {
             "fieldname": "actual_wages_cost",
             "label": "Actual Wages Cost",
             "fieldtype": "Currency",
             "read_only": 1,
-            "insert_after": "planned_wages_cost",
+            "insert_after": "sub_assembly_planned_wages_cost",
+        },
+        {
+            "fieldname": "sub_assembly_actual_wages_cost",
+            "label": "Sub-Assembly Actual Wages Cost",
+            "fieldtype": "Currency",
+            "read_only": 1,
+            "insert_after": "actual_wages_cost",
         },
         {
             "fieldname": "operation_wage_overrides",
@@ -312,6 +326,17 @@ WAGE_CUSTOM_FIELDS = {
             "fieldtype": "Small Text",
             "read_only": 1,
             "insert_after": "total_labour_wage",
+        },
+    ],
+
+    "Production Plan Item": [
+        {
+            "fieldname": "disable_automatic_multi_level_bom",
+            "label": "Disable Automatic Multi-Level BOM",
+            "fieldtype": "Check",
+            "default": "0",
+            "insert_after": "include_exploded_items",
+            "description": "Prevent automatic enabling of exploded Sub-Assembly operations for this item.",
         },
     ],
 }
